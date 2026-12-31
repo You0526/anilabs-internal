@@ -263,19 +263,37 @@
       return r.data;
     });
   }
+  /* Supabase PostgREST 기본 max_rows(1,000건) 제한 우회 — limit/offset 으로 끝까지 반복 조회 */
+  var ALL_ROWS_PAGE = 1000;
+  var ALL_ROWS_MAX_PAGES = 30; /* 안전 상한: 30,000건 */
+  function fetchAllRows(pathBase, pageSize) {
+    var size = pageSize || ALL_ROWS_PAGE;
+    var all = [], offset = 0, pages = 0;
+    function next() {
+      var sep = pathBase.indexOf('?') >= 0 ? '&' : '?';
+      var path = pathBase + sep + 'limit=' + size + '&offset=' + offset;
+      return apiGet(path).then(function (r) {
+        pages += 1;
+        if (!r || !r.ok || !Array.isArray(r.data)) {
+          /* 1페이지 실패(예: 테이블 404)는 ok:false → 기존 안내 배너, 중간 페이지 실패는 받은 데까지 */
+          if (pages === 1) return { ok: false, rows: [] };
+          return { ok: true, rows: all };
+        }
+        all = all.concat(r.data);
+        offset += r.data.length;
+        if (r.data.length === size && pages < ALL_ROWS_MAX_PAGES) return next();
+        return { ok: true, rows: all };
+      });
+    }
+    return next();
+  }
   /* 1kuji.com 발매·예정 라인업 — kuji_releases.sql 실행 전(404 등)이어도 조용히 대체 */
   function fetchKujiReleases() {
-    return apiGet('/rest/v1/kuji_releases?select=' + encodeURIComponent(REL_COLS) + '&order=release_date.asc.nullslast,id.asc').then(function (r) {
-      if (!r.ok || !Array.isArray(r.data)) return { ok: false, rows: [] };
-      return { ok: true, rows: r.data };
-    });
+    return fetchAllRows('/rest/v1/kuji_releases?select=' + encodeURIComponent(REL_COLS) + '&order=release_date.asc.nullslast,id.asc', PAGE);
   }
   /* 메이커 공식 상세 기반 경품피규어 발매·예정 라인업 — prize_releases.sql 실행 전이어도 조용히 대체 */
   function fetchPrizeReleases() {
-    return apiGet('/rest/v1/prize_releases?select=' + encodeURIComponent(PRIZE_COLS) + '&order=release_date.asc.nullslast,id.asc').then(function (r) {
-      if (!r.ok || !Array.isArray(r.data)) return { ok: false, rows: [] };
-      return { ok: true, rows: r.data };
-    });
+    return fetchAllRows('/rest/v1/prize_releases?select=' + encodeURIComponent(PRIZE_COLS) + '&order=release_date.asc.nullslast,id.asc', PAGE);
   }
 
   function loadData() {
