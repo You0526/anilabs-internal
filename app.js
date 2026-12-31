@@ -1026,6 +1026,13 @@
               return '<button type="button" role="option" aria-selected="' + (f.year === y ? 'true' : 'false') + '" class="ryear' + (f.year === y ? ' active' : '') + '" data-fkind="rel-year" data-fval="' + esc(y) + '">' + esc(y) + '년 <small>' + fmt(cnt) + '종</small></button>';
             }).join('') +
           '</div>' +
+          '<select class="relyear-select" data-select="rel-year" aria-label="발매 연도 선택">' +
+            '<option value="전체"' + (f.year === '전체' ? ' selected' : '') + '>전체 (' + fmt(all.length) + '종)</option>' +
+            years.filter(function (y) { return y !== '전체'; }).map(function (y) {
+              var cnt = yearCnt[y] || 0;
+              return '<option value="' + esc(y) + '"' + (f.year === y ? ' selected' : '') + '>' + esc(y) + '년 (' + fmt(cnt) + '종)</option>';
+            }).join('') +
+          '</select>' +
           '<span class="relyearhint" aria-hidden="true">↕<br>스크롤</span>' +
         '</div>' +
       '</div>' +
@@ -2134,6 +2141,7 @@
   /* 발매 연도 세로 스크롤 선택기: 마우스 휠 1칸 = 이전/다음 연도, 터치 스크롤은 가운데에 멈춘 연도를 선택 */
   var relWheelTs = 0;
   var relScrollTimer = null;
+  var relScrollMuteUntil = 0;   // 코드가 scrollTop 을 맞춘 직후의 scroll 이벤트가 선택을 덮어쓰지 않도록 잠시 무시
   function relYearList() {
     var seen = {}, out = [];
     (S.releases || []).forEach(function (it) { var y = relYear(it); if (y && !seen[y]) { seen[y] = 1; out.push(y); } });
@@ -2163,14 +2171,18 @@
     var box = e.target;
     if (!box || !box.classList || !box.classList.contains('relyears')) return;
     if (S.view !== 'kuji' || S.kujiTab !== 'releases') return;
+    if (Date.now() < relScrollMuteUntil) return;
     clearTimeout(relScrollTimer);
     relScrollTimer = setTimeout(function () {
+      if (Date.now() < relScrollMuteUntil) return;
       var btns = Array.prototype.slice.call(box.querySelectorAll('.ryear'));
       if (!btns.length) return;
-      var mid = box.scrollTop + box.clientHeight / 2;
+      var br = box.getBoundingClientRect();
+      var mid = br.top + box.clientHeight / 2;
       var best = null, bd = 1e9;
       btns.forEach(function (b) {
-        var c = b.offsetTop + b.offsetHeight / 2, d = Math.abs(c - mid);
+        var r = b.getBoundingClientRect();
+        var c = r.top + r.height / 2, d = Math.abs(c - mid);
         if (d < bd) { bd = d; best = b; }
       });
       var y = best ? best.getAttribute('data-fval') : '';
@@ -2181,8 +2193,16 @@
     var box = document.querySelector('.relyears');
     if (!box) return;
     var act = box.querySelector('.ryear.active');
-    if (!act) { box.scrollTop = 0; return; }
-    box.scrollTop = Math.max(0, act.offsetTop - (box.clientHeight - act.offsetHeight) / 2);
+    var target = 0;
+    if (act) {
+      target = box.scrollTop + (act.getBoundingClientRect().top - box.getBoundingClientRect().top)
+        - (box.clientHeight - act.offsetHeight) / 2;
+      target = Math.max(0, target);
+    }
+    if (Math.abs(box.scrollTop - target) < 0.5) return;
+    relScrollMuteUntil = Date.now() + 500;
+    clearTimeout(relScrollTimer);
+    box.scrollTop = target;
   }
   function handleAct(el, e) {
     var act = el.getAttribute('data-act');
@@ -2248,6 +2268,7 @@
     else if (key === 'market-sort') { S.market.sort = v; S.market.limit = LIMIT_MARKET; }
     else if (key === 'kuji-tier') { S.kuji.tier = v; }
     else if (key === 'kuji-sort') { S.kuji.sort = v; }
+    else if (key === 'rel-year') { setFilter('rel-year', v); return; }
     else return;
     renderView();
   }

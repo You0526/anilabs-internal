@@ -383,13 +383,22 @@ h2,h3,h4{margin:0;font-weight:800}
 .relyearfilter{align-items:center}
 .relyearrow{display:flex;align-items:center;gap:8px;flex:1;min-width:0;flex-wrap:wrap}
 .relyear-all{min-height:34px;flex:none}
-.relyears{flex:none;width:152px;height:92px;display:flex;flex-direction:column;gap:2px;padding:3px;border:1px solid var(--line2);border-radius:12px;background:rgba(4,10,16,.55);overflow-y:auto;overscroll-behavior:contain;scroll-snap-type:y mandatory;scrollbar-width:thin;-webkit-overflow-scrolling:touch}
-.ryear{flex:none;height:28px;min-height:28px;scroll-snap-align:center;display:flex;align-items:center;justify-content:space-between;gap:8px;padding:0 10px;border:0;border-radius:8px;background:transparent;color:var(--muted);font:inherit;font-size:12.5px;font-weight:800;white-space:nowrap;cursor:pointer;text-align:left}
+.relyears{flex:none;width:152px;height:108px;display:flex;flex-direction:column;gap:2px;padding:3px;border:1px solid var(--line2);border-radius:12px;background:rgba(4,10,16,.55);overflow-y:auto;overscroll-behavior:contain;scroll-snap-type:y proximity;scrollbar-width:thin;-webkit-overflow-scrolling:touch}
+.ryear{flex:none;height:32px;min-height:32px;scroll-snap-align:center;display:flex;align-items:center;justify-content:space-between;gap:8px;padding:0 10px;border:0;border-radius:8px;background:transparent;color:var(--muted);font:inherit;font-size:12.5px;font-weight:800;white-space:nowrap;cursor:pointer;text-align:left;touch-action:manipulation}
 .ryear small{font-size:11px;font-weight:700;color:var(--faint)}
 .ryear:hover{background:rgba(255,255,255,.06);color:var(--text)}
 .ryear.active{background:rgba(39,192,173,.18);box-shadow:inset 0 0 0 1px rgba(39,192,173,.5);color:var(--text)}
 .ryear.active small{color:var(--teal-hi)}
 .relyearhint{flex:none;font-size:10px;line-height:1.2;color:var(--faint);text-align:center;letter-spacing:.02em;white-space:nowrap}
+/* 모바일 전용 네이티브 연도 드롭다운 (데스크톱에서는 숨기고 .relyears 스크롤 선택기 사용) */
+.relyear-select{display:none}
+@media (max-width:720px){
+  .relyears{display:none}
+  .relyearhint{display:none}
+  .relyear-select{display:block;flex:1 1 auto;min-width:0;width:auto;max-width:240px;height:40px;min-height:40px;border-radius:12px;background-color:var(--panel);border:1px solid var(--line2);padding:0 34px 0 12px;font-size:14px;font-weight:800;color:var(--text);appearance:none;-webkit-appearance:none;outline:none;background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%239aacbd' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E");background-repeat:no-repeat;background-position:right 11px center;touch-action:manipulation}
+  .relyear-select:focus{border-color:var(--teal-hi);box-shadow:0 0 0 3px rgba(39,192,173,.14)}
+  .relyear-select option{background:var(--panel);color:var(--text)}
+}
 /* 대표 만화·애니 작품 그룹 (인기 작품 바로가기) */
 .relfeat{margin:0 0 12px;padding:11px 12px;border:1px solid rgba(224,122,44,.34);border-radius:15px;background:linear-gradient(180deg,rgba(224,122,44,.10),rgba(224,122,44,.02)),var(--panel);min-width:0}
 .relfeat-head{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap;margin:0 0 8px}
