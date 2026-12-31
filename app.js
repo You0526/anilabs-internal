@@ -14,6 +14,8 @@
   var ITEM_COLS = 'id,name,category,brand,series,jp_query,gj_stock,sd_stock,gj_price,sd_price,online_price,' +
     'mc_mid,mc_sale_med,mc_sold_med,mc_sale_min,mc_sale_max,mc_sale_n,mc_sold_min,mc_sold_max,mc_sold_n,' +
     'mc_date,mc_note,img_idx,release_date,release_note,kuji_set,kuji_tier';
+  var REL_COLS = 'id,title,ip_ko,category,kind,release_month,release_date,release_label,' +
+    'online_date,online_label,shop_sale,online_sale,is_resale,price_yen,stores,prizes,double_chance,official_url,fetched_at';
   var PAGE = 1000;
   var CATS = ['전체', '경품피규어', '제일복권', '스케일피규어', '굿즈', '블라인드피규어'];
   var VIEWS = {
@@ -30,6 +32,9 @@
     items: [],
     meta: {},
     kujiSeries: [],
+    releases: [],
+    releasesMissing: false,
+    kujiTab: 'archive',
     loaded: false,
     loading: false,
     loadError: '',
@@ -39,7 +44,8 @@
     sheetId: null,
     stock: { q: '', cat: '전체', store: '전체', sort: 'default', limit: LIMIT_STOCK },
     market: { q: '', cat: '전체', scope: 'mc', sort: 'default', limit: LIMIT_MARKET },
-    kuji: { q: '', work: '전체', tier: '전체', status: '전체', sort: 'work' }
+    kuji: { q: '', work: '전체', tier: '전체', status: '전체', sort: 'work' },
+    rel: { q: '', status: '전체' }
   };
   var appEl = null;
   var toastTimer = null;
@@ -247,6 +253,13 @@
       return r.data;
     });
   }
+  /* 1kuji.com 발매·예정 라인업 — kuji_releases.sql 실행 전(404 등)이어도 조용히 대체 */
+  function fetchKujiReleases() {
+    return apiGet('/rest/v1/kuji_releases?select=' + encodeURIComponent(REL_COLS) + '&order=release_date.asc.nullslast,id.asc').then(function (r) {
+      if (!r.ok || !Array.isArray(r.data)) return { ok: false, rows: [] };
+      return { ok: true, rows: r.data };
+    });
+  }
 
   function loadData() {
     if (!S.session) return;
@@ -258,10 +271,17 @@
       S.items = items;
       return Promise.all([
         fetchMeta().catch(function () { return null; }),
-        fetchKujiSeries().catch(function () { return null; })
+        fetchKujiSeries().catch(function () { return null; }),
+        fetchKujiReleases().catch(function () { return { ok: false, rows: [] }; })
       ]).then(function (res) {
         if (res[0]) S.meta = res[0];
         if (res[1]) S.kujiSeries = res[1];
+        if (res[2]) {
+          S.releases = res[2].ok && Array.isArray(res[2].rows) ? res[2].rows : [];
+          S.releasesMissing = !res[2].ok;
+        } else {
+          S.releases = []; S.releasesMissing = true;
+        }
       });
     }).then(function () {
       S.loading = false; S.loaded = true;
@@ -276,6 +296,7 @@
   function handleSessionLost() {
     clearSession();
     S.session = null; S.items = []; S.meta = {}; S.kujiSeries = [];
+    S.releases = []; S.releasesMissing = false; S.kujiTab = 'archive';
     S.loaded = false; S.loading = false; S.loadError = '';
     closeSheet();
     renderLogin('login', '로그인 세션이 만료되었습니다. 다시 로그인해 주세요.');
@@ -585,6 +606,179 @@
     return h;
   }
 
+  /* ------------------------------------------------------------------ kuji releases (1kuji.com) */
+  function pad2(n) { return (n < 10 ? '0' : '') + n; }
+  function todayIso() {
+    var d = new Date();
+    return d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate());
+  }
+  function dayDiff(iso) {
+    if (!iso) return null;
+    var p = String(iso).split('-');
+    if (p.length !== 3) return null;
+    var t = new Date(Number(p[0]), Number(p[1]) - 1, Number(p[2]));
+    var n = new Date();
+    var a = new Date(n.getFullYear(), n.getMonth(), n.getDate());
+    return Math.round((t.getTime() - a.getTime()) / 86400000);
+  }
+  function dateWithDay(iso) {
+    if (!iso) return '';
+    var p = String(iso).split('-');
+    if (p.length !== 3) return String(iso);
+    var d = new Date(Number(p[0]), Number(p[1]) - 1, Number(p[2]));
+    var wd = ['일', '월', '화', '수', '목', '금', '토'][d.getDay()];
+    return p[0] + '.' + p[1] + '.' + p[2] + ' (' + wd + ')';
+  }
+  function relState(it) {
+    if (it.release_date) return dayDiff(it.release_date) > 0 ? 'upcoming' : 'recent';
+    if (it.online_date) return dayDiff(it.online_date) > 0 ? 'upcoming' : 'recent';
+    var tm = todayIso().slice(0, 7), rm = String(it.release_month || '');
+    if (rm && tm) return rm > tm ? 'upcoming' : 'recent';
+    return 'recent';
+  }
+  function relBadges(it) {
+    var h = '';
+    if (it.release_date) {
+      var d = dayDiff(it.release_date);
+      h += d > 0 ? '<span class="dbadge wait">D-' + d + '</span>' : '<span class="dbadge done">발매됨</span>';
+    } else if (it.online_date) {
+      var od = dayDiff(it.online_date);
+      h += od > 0 ? '<span class="dbadge wait">D-' + od + '</span>' : '<span class="dbadge online">온라인</span>';
+    } else {
+      h += relState(it) === 'upcoming' ? '<span class="dbadge tbd">발매 예정</span>' : '<span class="dbadge done">발매됨</span>';
+    }
+    if (it.release_date && it.online_sale && it.online_date && dayDiff(it.online_date) <= 0 && dayDiff(it.release_date) > 0) {
+      h += '<span class="dbadge online">온라인 판매중</span>';
+    }
+    if (it.kind === 'mini') h += '<span class="dbadge mini">미니 쿠지</span>';
+    if (it.is_resale) h += '<span class="dbadge resale">재판매</span>';
+    return h;
+  }
+  function yenPrice(y) {
+    if (!y) return '—';
+    if (S.currency === 'JPY') return '¥' + fmt(y);
+    return fmt(Math.round(y * rate())) + '원 <small>¥' + fmt(y) + '</small>';
+  }
+  function relUrls(it) {
+    var e = encodeURIComponent(String(it.title || '').trim());
+    return {
+      mc: 'https://jp.mercari.com/search?keyword=' + e,
+      ya: 'https://auctions.yahoo.co.jp/search/search?p=' + e + '&ei=UTF-8',
+      yf: 'https://paypayfleamarket.yahoo.co.jp/search/' + e,
+      rk: 'https://search.rakuten.co.jp/search/mall/' + e + '/'
+    };
+  }
+  function relPrizeText(it) {
+    var pz = (it.prizes && it.prizes.length) ? it.prizes : [];
+    return pz.map(function (p) { return (p.t || '') + ' ' + (p.n || ''); }).join(' ');
+  }
+  function relMatch(it, ts) {
+    if (!ts.length) return true;
+    var h = (it.id + ' ' + it.title + ' ' + (it.ip_ko || '') + ' ' + (it.category || '') + ' ' +
+      (it.stores || '') + ' ' + (it.release_label || '') + ' ' + relPrizeText(it)).toLowerCase();
+    for (var i = 0; i < ts.length; i++) { if (h.indexOf(ts[i]) < 0) return false; }
+    return true;
+  }
+  function releasesFiltered() {
+    var f = S.rel, ts = terms(f.q);
+    var out = (S.releases || []).filter(function (it) {
+      if (f.status === '발매 예정' && relState(it) !== 'upcoming') return false;
+      if (f.status === '최근 발매' && relState(it) !== 'recent') return false;
+      return relMatch(it, ts);
+    });
+    out.sort(function (a, b) {
+      var x = a.release_date || (String(a.release_month || '') + '-99');
+      var y = b.release_date || (String(b.release_month || '') + '-99');
+      if (x !== y) return x < y ? -1 : 1;
+      return String(a.id) < String(b.id) ? -1 : 1;
+    });
+    return out;
+  }
+  function releaseCard(it) {
+    var u = relUrls(it);
+    var pz = (it.prizes && it.prizes.length) ? it.prizes : [];
+    var dateRow = '';
+    if (it.release_date) dateRow += '<span class="rd"><small>점포 발매</small><b>' + dateWithDay(it.release_date) + '</b></span>';
+    else if (it.release_label) dateRow += '<span class="rd"><small>점포 발매</small><b>' + esc(it.release_label) + '</b></span>';
+    else if (it.shop_sale) dateRow += '<span class="rd"><small>점포 발매</small><b>' + esc(String(it.release_month || '').replace('-', '.')) + ' 예정</b></span>';
+    else dateRow += '<span class="rd"><small>점포 판매</small><b>온라인 판매 전용</b></span>';
+    if (it.online_sale) {
+      if (it.online_date) dateRow += '<span class="rd"><small>온라인 판매</small><b>' + dateWithDay(it.online_date) + '</b></span>';
+      else if (it.online_label) dateRow += '<span class="rd"><small>온라인 판매</small><b>' + esc(it.online_label) + '</b></span>';
+    }
+    var pzHtml;
+    if (!pz.length) {
+      pzHtml = '<div class="pznone">상 구성 미공개 · 공식 페이지에서 추후 공개</div>';
+    } else {
+      pzHtml = '<div class="pzwrap">' + pz.map(function (p) {
+        return '<span class="pz" title="' + esc((p.t || '') + ' ' + (p.n || '')) + '"><b>' + esc(p.t || '상') + '</b><span>' + esc(p.n || '') + '</span></span>';
+      }).join('') + '</div>';
+    }
+    return '<article class="rcard">' +
+      '<div class="rtop"><div class="rbadges">' + relBadges(it) + '</div>' +
+        '<span class="rip">' + esc(it.ip_ko || it.category || '') + '</span></div>' +
+      '<h3 class="rtitle">' + esc(it.title) + '</h3>' +
+      '<div class="rdates">' + dateRow + '</div>' +
+      '<div class="rprice-row"><div class="rprice"><small>1회 정가</small><b>' + yenPrice(it.price_yen) + '</b></div>' +
+        '<div class="rpc"><small>상 구성</small><b>' + (pz.length ? fmt(pz.length) + '종' : '미공개') + '</b>' +
+          (it.double_chance ? '<em>더블찬스</em>' : '') + '</div></div>' +
+      pzHtml +
+      '<div class="rlinks"><a class="go off" href="' + esc(it.official_url) + '" target="_blank" rel="noopener noreferrer">1kuji.com 공식 페이지</a>' +
+        '<div class="acts">' + platformLinks(u) + '</div></div>' +
+    '</article>';
+  }
+  function releaseListHtml() {
+    var list = releasesFiltered();
+    var h = '<div class="result-line"><span><b>' + fmt(list.length) + '</b>종 표시 <span style="color:var(--faint)">· 공식 1kuji.com 발매·예정 라인업</span></span><span>D-day · 정가 · 상 구성 요약</span></div>';
+    if (!list.length) {
+      return h + '<div class="state-box"><b>조건에 맞는 라인업이 없습니다</b><span>검색어나 필터를 바꿔 보세요.</span></div>';
+    }
+    h += '<div class="rgrid">' + list.map(releaseCard).join('') + '</div>';
+    return h;
+  }
+  function kujiSubtabsHtml() {
+    var archN = 0;
+    S.items.forEach(function (it) { if (it.category === '제일복권') archN++; });
+    var relN = (S.releases || []).length;
+    return '<div class="subtabs" role="tablist" aria-label="제일복권 보기">' +
+      '<button type="button" role="tab" aria-selected="' + (S.kujiTab === 'archive') + '" class="subtab' + (S.kujiTab === 'archive' ? ' active' : '') + '" data-fkind="kuji-tab" data-fval="archive">보유·시세 아카이브 <small>' + fmt(archN) + '종</small></button>' +
+      '<button type="button" role="tab" aria-selected="' + (S.kujiTab === 'releases') + '" class="subtab' + (S.kujiTab === 'releases' ? ' active' : '') + '" data-fkind="kuji-tab" data-fval="releases">발매·예정 라인업 <small>공식 1kuji.com' + (relN ? ' · ' + fmt(relN) + '종' : '') + '</small></button>' +
+    '</div>';
+  }
+  function releasesViewHtml() {
+    var f = S.rel, all = S.releases || [];
+    var up = 0, rec = 0, fetched = '', pzN = 0;
+    all.forEach(function (it) {
+      if (relState(it) === 'upcoming') up++; else rec++;
+      if (it.fetched_at && String(it.fetched_at) > fetched) fetched = String(it.fetched_at);
+      if (it.prizes && it.prizes.length) pzN++;
+    });
+    var h = kujiSubtabsHtml();
+    h += '<div class="vhead"><div><h1>🎟️ 제일복권 발매·예정 라인업</h1>' +
+      '<div class="vhead-sub">일본 공식 1kuji.com의 최근 발매·발매 예정 라인업을 D-day·정가·상 구성과 함께 봅니다.</div>' +
+      '<div class="meta-line">공식 1kuji.com 발매 메타데이터 ' + fmt(all.length) + '종' + (fetched ? ' · 수집 ' + esc(dotDate(fetched)) : '') + ' · 환율 1¥ = ' + rate() + '원</div></div></div>';
+    h += '<div class="stat-row">' +
+      stat('라인업 전체', fmt(all.length) + '종', 'orange') +
+      stat('발매 예정', fmt(up) + '종', 'teal') +
+      stat('최근 발매', fmt(rec) + '종', 'blue') +
+      stat('상 구성 공개', fmt(pzN) + '종', '') +
+    '</div>';
+    if (S.releasesMissing || !all.length) {
+      h += '<div class="notice-banner"><b>발매·예정 라인업 데이터가 아직 DB에 없습니다</b>' +
+        '<span>Supabase SQL Editor에서 <code>supabase/kuji_releases.sql</code> 파일 전체를 한 번 실행하면 공식 1kuji.com 라인업이 여기에 표시됩니다. 보유·시세 아카이브는 그대로 사용할 수 있습니다.</span></div>';
+      return h;
+    }
+    h += '<div class="toolbar">' +
+      '<div class="search-box">' + searchSvg() + '<input type="search" data-search="rel" value="' + esc(f.q) + '" placeholder="작품 · 상품명 · 상 이름 검색 (한국어/일본어)" autocomplete="off" aria-label="발매 라인업 검색"></div>' +
+    '</div>';
+    var sts = ['전체', '발매 예정', '최근 발매'];
+    h += '<div class="toolbar"><div class="seg" role="group" aria-label="발매 상태 필터">' + sts.map(function (s) {
+      return '<button type="button" class="' + (f.status === s ? 'active' : '') + '" data-fkind="rel-status" data-fval="' + esc(s) + '">' + esc(s) + '</button>';
+    }).join('') + '</div></div>';
+    h += '<div id="listArea">' + releaseListHtml() + '</div>';
+    return h;
+  }
+
   /* ------------------------------------------------------------------ views */
   function stockViewHtml() {
     var f = S.stock;
@@ -660,6 +854,7 @@
   }
 
   function kujiViewHtml() {
+    if (S.kujiTab === 'releases') return releasesViewHtml();
     var f = S.kuji;
     var works = kujiWorks();
     var tot = 0, inStock = 0, mcN = 0, tierSet = {};
@@ -672,7 +867,7 @@
     });
     var tiers = ['전체'].concat(Object.keys(tierSet).sort(function (a, b) { return tierRank(a) - tierRank(b); }));
     var label = S.meta.mc_label || '스냅샷';
-    var h = '<div class="vhead"><div><h1>🎟️ 제일복권 아카이브·시세</h1>' +
+    var h = kujiSubtabsHtml() + '<div class="vhead"><div><h1>🎟️ 제일복권 아카이브·시세</h1>' + +
       '<div class="vhead-sub">작품·상별 카드 그리드에서 재고·판매가·메루카리 중간가를 한눈에 봅니다.</div>' +
       '<div class="meta-line">제일복권 ' + fmt(tot) + '종 · 작품 ' + fmt(works.length) + '개 · 시세 기준 ' + esc(label) + ' · 환율 1¥ = ' + rate() + '원</div></div></div>';
     h += '<div class="stat-row">' +
@@ -708,7 +903,7 @@
     if (!el) return;
     if (S.view === 'stock') el.innerHTML = stockListHtml();
     else if (S.view === 'market') el.innerHTML = marketListHtml();
-    else if (S.view === 'kuji') el.innerHTML = kujiListHtml();
+    else if (S.view === 'kuji') el.innerHTML = (S.kujiTab === 'releases') ? releaseListHtml() : kujiListHtml();
   }
 
   function renderView() {
@@ -913,9 +1108,11 @@
         S.loginBusy = false;
         S.view = 'stock'; S.loaded = false; S.loadError = '';
         S.items = []; S.meta = {}; S.kujiSeries = [];
+        S.releases = []; S.releasesMissing = false; S.kujiTab = 'archive';
         S.stock = { q: '', cat: '전체', store: '전체', sort: 'default', limit: LIMIT_STOCK };
         S.market = { q: '', cat: '전체', scope: 'mc', sort: 'default', limit: LIMIT_MARKET };
         S.kuji = { q: '', work: '전체', tier: '전체', status: '전체', sort: 'work' };
+        S.rel = { q: '', status: '전체' };
         renderShell();
         loadData();
       } else {
@@ -936,6 +1133,7 @@
     }
     clearSession();
     S.session = null; S.items = []; S.meta = {}; S.kujiSeries = [];
+    S.releases = []; S.releasesMissing = false; S.kujiTab = 'archive';
     S.loaded = false; S.loading = false; S.loadError = '';
     S.loginBusy = false;
     renderLogin('login', '');
@@ -1045,6 +1243,8 @@
     else if (kind === 'market-scope') { S.market.scope = val; S.market.limit = LIMIT_MARKET; }
     else if (kind === 'kuji-work') { S.kuji.work = val; }
     else if (kind === 'kuji-status') { S.kuji.status = val; }
+    else if (kind === 'kuji-tab') { S.kujiTab = val; closeSheet(); }
+    else if (kind === 'rel-status') { S.rel.status = val; }
     else return;
     renderView();
   }
@@ -1151,12 +1351,17 @@
         view: S.view, currency: S.currency, loaded: S.loaded, loading: S.loading,
         items: S.items.length, meta: S.meta, sheetId: S.sheetId, rate: rate(),
         stockCount: null, marketCount: null, kujiCount: null,
-        filters: { stock: S.stock, market: S.market, kuji: S.kuji }
+        kujiTab: S.kujiTab, releases: (S.releases || []).length, releasesMissing: !!S.releasesMissing,
+        releasesCount: null,
+        filters: { stock: S.stock, market: S.market, kuji: S.kuji, rel: S.rel }
       };
       if (S.loaded) {
         if (S.view === 'stock') out.stockCount = stockList().length;
         if (S.view === 'market') out.marketCount = marketList().length;
-        if (S.view === 'kuji') out.kujiCount = kujiFiltered().length;
+        if (S.view === 'kuji') {
+          out.kujiCount = kujiFiltered().length;
+          if (S.kujiTab === 'releases') out.releasesCount = releasesFiltered().length;
+        }
       }
       return out;
     }
