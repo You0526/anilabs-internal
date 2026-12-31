@@ -1,0 +1,1164 @@
+/* =========================================================================
+ *  애니랩스 사내 관리 사이트 v1 — app.js
+ *  · 로그인 전에는 Supabase REST 를 전혀 호출하지 않습니다.
+ *  · 로그인 후 받은 access_token 으로만 /rest/v1/items 를 읽습니다(RLS authenticated).
+ *  · 외부 CDN 없이 fetch 로 Supabase Auth/REST 를 직접 호출합니다.
+ * ========================================================================= */
+(function () {
+  'use strict';
+
+  var CFG = window.APP_CONFIG || {};
+  var LS_SESSION = 'anilabs_internal_session_v1';
+  var LS_CUR = 'anilabs_internal_currency_v1';
+
+  var ITEM_COLS = 'id,name,category,brand,series,jp_query,gj_stock,sd_stock,gj_price,sd_price,online_price,' +
+    'mc_mid,mc_sale_med,mc_sold_med,mc_sale_min,mc_sale_max,mc_sale_n,mc_sold_min,mc_sold_max,mc_sold_n,' +
+    'mc_date,mc_note,img_idx,release_date,release_note,kuji_set,kuji_tier';
+  var PAGE = 1000;
+  var CATS = ['전체', '경품피규어', '제일복권', '스케일피규어', '굿즈', '블라인드피규어'];
+  var VIEWS = {
+    stock: { emoji: '📦', title: '재고·가격 조회', sub: '국전 · 신도림' },
+    market: { emoji: '🔍', title: '시세 검색', sub: '메루카리 중간가' },
+    kuji: { emoji: '🎟️', title: '제일복권 아카이브', sub: '아카이브 · 시세' }
+  };
+  var LIMIT_STOCK = 60;
+  var LIMIT_MARKET = 48;
+
+  var S = {
+    configured: false,
+    session: null,
+    items: [],
+    meta: {},
+    kujiSeries: [],
+    loaded: false,
+    loading: false,
+    loadError: '',
+    view: 'stock',
+    currency: 'KRW',
+    loginBusy: false,
+    sheetId: null,
+    stock: { q: '', cat: '전체', store: '전체', sort: 'default', limit: LIMIT_STOCK },
+    market: { q: '', cat: '전체', scope: 'mc', sort: 'default', limit: LIMIT_MARKET },
+    kuji: { q: '', work: '전체', tier: '전체', status: '전체', sort: 'work' }
+  };
+  var appEl = null;
+  var toastTimer = null;
+
+  /* ------------------------------------------------------------------ utils */
+  function $(id) { return document.getElementById(id); }
+  function qsa(sel) { return Array.prototype.slice.call(document.querySelectorAll(sel)); }
+  function esc(v) {
+    return String(v === null || v === undefined ? '' : v)
+      .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+  }
+  function fmt(n) {
+    n = Math.round(Number(n) || 0);
+    return String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+  }
+  function rate() {
+    var r = Number(CFG.JPY_TO_KRW_RATE);
+    return (r && r > 0) ? r : 9.2;
+  }
+  function toMoney(krw) {
+    if (krw === null || krw === undefined || krw === '') return '—';
+    var n = Number(krw);
+    if (!(n > 0)) return '—';
+    if (S.currency === 'JPY') return '≈¥' + fmt(n / rate());
+    return fmt(n) + '원';
+  }
+  function toMid(krw) {
+    if (krw === null || krw === undefined) return '—';
+    var n = Number(krw);
+    if (!(n > 0)) return '—';
+    if (S.currency === 'JPY') return '≈¥' + fmt(n / rate());
+    return fmt(n) + '원';
+  }
+  function dotDate(d) {
+    if (!d) return '';
+    var p = String(d).split('-');
+    if (p.length !== 3) return String(d);
+    return p[0] + '.' + p[1] + '.' + p[2];
+  }
+  function shortDate(d) {
+    if (!d) return '';
+    var p = String(d).split('-');
+    if (p.length !== 3) return String(d);
+    return p[1] + '.' + p[2];
+  }
+  function fmtRelease(d) {
+    if (!d) return '';
+    if (/^\d{4}$/.test(String(d))) return String(d) + '년';
+    return dotDate(d);
+  }
+
+  /* ------------------------------------------------------------------ config */
+  function baseUrl() { return String(CFG.SUPABASE_URL || '').replace(/\/+$/, ''); }
+  function anonKey() { return String(CFG.SUPABASE_ANON_KEY || ''); }
+  function sprBucket() { return String(CFG.SPRITE_BUCKET || 'product-images'); }
+  function isConfigured() {
+    var u = String(CFG.SUPABASE_URL || ''), k = String(CFG.SUPABASE_ANON_KEY || '');
+    if (!/^https?:\/\//i.test(u)) return false;
+    if (/YOUR_|placeholder|example\.com/i.test(u)) return false;
+    if (!k || /YOUR_|placeholder/i.test(k)) return false;
+    return true;
+  }
+  function spriteUrl(sheet) {
+    var nn = (sheet < 10 ? '0' : '') + sheet;
+    return baseUrl() + '/storage/v1/object/public/' + encodeURIComponent(sprBucket()) + '/sp_' + nn + '.jpg';
+  }
+  function thumbHtml(it, size) {
+    var idx = it.img_idx;
+    if (idx === null || idx === undefined || idx < 0 || !S.configured) {
+      return '<span class="thumb ph" style="width:' + size + 'px;height:' + size + 'px" aria-hidden="true">' +
+        '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="M21 15l-5-5L5 21"/></svg></span>';
+    }
+    var sheet = Math.floor(idx / 144), tile = idx % 144, col = tile % 12, row = Math.floor(tile / 12);
+    var url = spriteUrl(sheet);
+    return '<span class="thumb" style="width:' + size + 'px;height:' + size + 'px;background-image:url(\'' + url +
+      '\');background-position:-' + (col * size) + 'px -' + (row * size) + 'px;background-size:' + (12 * size) + 'px ' + (12 * size) + 'px" aria-hidden="true"></span>';
+  }
+  function logoMark(cls) {
+    return '<span class="brand-mark ' + (cls || '') + '" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M12 2.8l8 4v10.4l-8 4-8-4V6.8z"/><path d="M4 6.8l8 4 8-4M12 10.8v10.4"/></svg></span>';
+  }
+
+  /* ------------------------------------------------------------------ session */
+  function loadSession() {
+    try {
+      var raw = localStorage.getItem(LS_SESSION);
+      if (!raw) return null;
+      var s = JSON.parse(raw);
+      if (!s || !s.access_token) return null;
+      return s;
+    } catch (e) { return null; }
+  }
+  function saveSession(s) { try { localStorage.setItem(LS_SESSION, JSON.stringify(s)); } catch (e) {} }
+  function clearSession() { try { localStorage.removeItem(LS_SESSION); } catch (e) {} }
+
+  function jsonFetch(url, opts) {
+    return fetch(url, opts).then(function (res) {
+      return res.text().then(function (txt) {
+        var data = null;
+        try { data = txt ? JSON.parse(txt) : null; } catch (e) { data = null; }
+        return { ok: res.ok, status: res.status, data: data, text: txt };
+      });
+    });
+  }
+  function authPassword(email, password) {
+    return jsonFetch(baseUrl() + '/auth/v1/token?grant_type=password', {
+      method: 'POST',
+      headers: { 'apikey': anonKey(), 'Content-Type': 'application/json', 'Accept': 'application/json' },
+      body: JSON.stringify({ email: email, password: password })
+    });
+  }
+  function authRefresh(refreshToken) {
+    return jsonFetch(baseUrl() + '/auth/v1/token?grant_type=refresh_token', {
+      method: 'POST',
+      headers: { 'apikey': anonKey(), 'Content-Type': 'application/json', 'Accept': 'application/json' },
+      body: JSON.stringify({ refresh_token: refreshToken })
+    });
+  }
+  function authUser(token) {
+    return jsonFetch(baseUrl() + '/auth/v1/user', {
+      headers: { 'apikey': anonKey(), 'Authorization': 'Bearer ' + token, 'Accept': 'application/json' }
+    });
+  }
+  function authLogout(token) {
+    return jsonFetch(baseUrl() + '/auth/v1/logout', {
+      method: 'POST', headers: { 'apikey': anonKey(), 'Authorization': 'Bearer ' + token }
+    });
+  }
+  function applyTokenResponse(d, email) {
+    var prev = S.session || {};
+    var s = {
+      access_token: d.access_token,
+      refresh_token: d.refresh_token || prev.refresh_token || '',
+      expires_at: d.expires_at || (Math.floor(Date.now() / 1000) + (Number(d.expires_in) || 3600)),
+      email: (d.user && d.user.email) || email || prev.email || '',
+      user_id: (d.user && d.user.id) || prev.user_id || ''
+    };
+    S.session = s;
+    saveSession(s);
+    return s;
+  }
+  function ensureFresh() {
+    var s = S.session;
+    if (!s || !s.access_token) return Promise.reject({ auth: true });
+    var now = Math.floor(Date.now() / 1000);
+    if (s.expires_at && (s.expires_at - 60) > now) return Promise.resolve(s);
+    if (!s.refresh_token) return Promise.reject({ auth: true });
+    return authRefresh(s.refresh_token).then(function (r) {
+      if (!r.ok || !r.data || !r.data.access_token) throw { auth: true };
+      return applyTokenResponse(r.data, s.email);
+    });
+  }
+  function apiGet(path) {
+    function attempt(token) {
+      return jsonFetch(baseUrl() + path, {
+        headers: { 'apikey': anonKey(), 'Authorization': 'Bearer ' + token, 'Accept': 'application/json' }
+      });
+    }
+    return ensureFresh().then(function (s) { return attempt(s.access_token); }).then(function (r) {
+      if (r.status === 401 && S.session && S.session.refresh_token) {
+        return authRefresh(S.session.refresh_token).then(function (rr) {
+          if (!rr.ok || !rr.data || !rr.data.access_token) throw { auth: true };
+          var s2 = applyTokenResponse(rr.data, S.session.email);
+          return attempt(s2.access_token);
+        }).then(function (r2) {
+          if (r2.status === 401) throw { auth: true };
+          return r2;
+        });
+      }
+      if (r.status === 401) throw { auth: true };
+      return r;
+    });
+  }
+
+  /* ------------------------------------------------------------------ data api */
+  function fetchItems() {
+    var all = [], offset = 0;
+    function page() {
+      var path = '/rest/v1/items?select=' + encodeURIComponent(ITEM_COLS) + '&order=id.desc&limit=' + PAGE + '&offset=' + offset;
+      return apiGet(path).then(function (r) {
+        if (!r.ok) {
+          var msg = (r.data && (r.data.message || r.data.error_description || r.data.hint || r.data.details)) || ('HTTP ' + r.status);
+          throw { http: true, status: r.status, message: msg };
+        }
+        var rows = Array.isArray(r.data) ? r.data : [];
+        all = all.concat(rows);
+        offset += rows.length;
+        if (rows.length === PAGE && offset < 20000) return page();
+        return all;
+      });
+    }
+    return page();
+  }
+  function fetchMeta() {
+    return apiGet('/rest/v1/meta?select=key,value').then(function (r) {
+      if (!r.ok || !Array.isArray(r.data)) return null;
+      var m = {};
+      r.data.forEach(function (row) { m[row.key] = row.value; });
+      return m;
+    });
+  }
+  function fetchKujiSeries() {
+    return apiGet('/rest/v1/kuji_series?select=*&order=item_count.desc').then(function (r) {
+      if (!r.ok || !Array.isArray(r.data)) return null;
+      return r.data;
+    });
+  }
+
+  function loadData() {
+    if (!S.session) return;
+    S.loading = true; S.loadError = '';
+    renderView();
+    ensureFresh().then(function () {
+      return fetchItems();
+    }).then(function (items) {
+      S.items = items;
+      return Promise.all([
+        fetchMeta().catch(function () { return null; }),
+        fetchKujiSeries().catch(function () { return null; })
+      ]).then(function (res) {
+        if (res[0]) S.meta = res[0];
+        if (res[1]) S.kujiSeries = res[1];
+      });
+    }).then(function () {
+      S.loading = false; S.loaded = true;
+      renderView();
+    }).catch(function (err) {
+      S.loading = false;
+      if (err && err.auth) { handleSessionLost(); return; }
+      S.loadError = (err && err.message) ? String(err.message) : '데이터를 불러오지 못했습니다. 네트워크와 Supabase 설정을 확인하세요.';
+      renderView();
+    });
+  }
+  function handleSessionLost() {
+    clearSession();
+    S.session = null; S.items = []; S.meta = {}; S.kujiSeries = [];
+    S.loaded = false; S.loading = false; S.loadError = '';
+    closeSheet();
+    renderLogin('login', '로그인 세션이 만료되었습니다. 다시 로그인해 주세요.');
+  }
+
+  /* ------------------------------------------------------------------ search / filter */
+  function terms(q) {
+    q = String(q === null || q === undefined ? '' : q).trim().toLowerCase();
+    return q ? q.split(/\s+/) : [];
+  }
+  function hay(it) {
+    return (it.id + ' ' + it.name + ' ' + it.category + ' ' + (it.brand || '') + ' ' + (it.series || '') + ' ' +
+      (it.jp_query || '') + ' ' + (it.kuji_set || '') + ' ' + (it.kuji_tier || '')).toLowerCase();
+  }
+  function match(it, ts) {
+    if (!ts.length) return true;
+    var h = hay(it);
+    for (var i = 0; i < ts.length; i++) { if (h.indexOf(ts[i]) < 0) return false; }
+    return true;
+  }
+
+  function stockList() {
+    var f = S.stock, ts = terms(f.q);
+    var out = S.items.filter(function (it) {
+      if (f.cat !== '전체' && it.category !== f.cat) return false;
+      if (f.store === '국전' && !(it.gj_stock > 0)) return false;
+      if (f.store === '신도림' && !(it.sd_stock > 0)) return false;
+      if (f.store === '품절' && (it.gj_stock + it.sd_stock) > 0) return false;
+      return match(it, ts);
+    });
+    if (f.sort === 'name') out.sort(function (a, b) { return a.name.localeCompare(b.name, 'ko'); });
+    else if (f.sort === 'gjStock') out.sort(function (a, b) { return b.gj_stock - a.gj_stock; });
+    else if (f.sort === 'sdStock') out.sort(function (a, b) { return b.sd_stock - a.sd_stock; });
+    else if (f.sort === 'gjPrice') out.sort(function (a, b) { return b.gj_price - a.gj_price; });
+    else if (f.sort === 'sdPrice') out.sort(function (a, b) { return b.sd_price - a.sd_price; });
+    else if (f.sort === 'midDesc') out.sort(function (a, b) { return (b.mc_mid || -1) - (a.mc_mid || -1); });
+    else if (f.sort === 'midAsc') out.sort(function (a, b) {
+      var x = a.mc_mid === null || a.mc_mid === undefined ? 1e12 : a.mc_mid;
+      var y = b.mc_mid === null || b.mc_mid === undefined ? 1e12 : b.mc_mid;
+      return x - y;
+    });
+    return out;
+  }
+
+  function marketList() {
+    var f = S.market, ts = terms(f.q);
+    var out = S.items.filter(function (it) {
+      if (f.scope === 'mc' && it.mc_mid === null) return false;
+      if (f.cat !== '전체' && it.category !== f.cat) return false;
+      return match(it, ts);
+    });
+    if (f.sort === 'midAsc') out.sort(function (a, b) {
+      var x = a.mc_mid === null || a.mc_mid === undefined ? 1e12 : a.mc_mid;
+      var y = b.mc_mid === null || b.mc_mid === undefined ? 1e12 : b.mc_mid;
+      return x - y;
+    });
+    else if (f.sort === 'midDesc') out.sort(function (a, b) {
+      var x = a.mc_mid === null || a.mc_mid === undefined ? -1 : a.mc_mid;
+      var y = b.mc_mid === null || b.mc_mid === undefined ? -1 : b.mc_mid;
+      return y - x;
+    });
+    else if (f.sort === 'recent') out.sort(function (a, b) {
+      var x = a.mc_date || '', y = b.mc_date || '';
+      if (x !== y) return x < y ? 1 : -1;
+      return (b.mc_mid || 0) - (a.mc_mid || 0);
+    });
+    else if (f.sort === 'name') out.sort(function (a, b) { return a.name.localeCompare(b.name, 'ko'); });
+    return out;
+  }
+
+  function tierRank(t) {
+    if (!t) return 200;
+    if (t === '기타') return 190;
+    if (t === '더블찬스') return 180;
+    if (t === '라스트원') return 170;
+    var m = /^([A-Z])상$/.exec(t);
+    if (m) return m[1].charCodeAt(0);
+    return 160;
+  }
+  function tierClass(t) {
+    if (t === '라스트원') return 't-last';
+    if (t === '더블찬스') return 't-dc';
+    if (t === 'A상') return 't-a';
+    if (t === 'B상') return 't-b';
+    if (t === 'C상') return 't-c';
+    return '';
+  }
+
+  function kujiWorks() {
+    if (S.kujiSeries && S.kujiSeries.length) {
+      return S.kujiSeries.slice().sort(function (a, b) { return b.item_count - a.item_count; });
+    }
+    var map = {};
+    S.items.forEach(function (it) {
+      if (it.category !== '제일복권') return;
+      var w = it.series || '기타';
+      if (!map[w]) map[w] = { work: w, item_count: 0, in_stock_count: 0, out_of_stock_count: 0, mc_count: 0 };
+      map[w].item_count++;
+      if (it.gj_stock + it.sd_stock > 0) map[w].in_stock_count++; else map[w].out_of_stock_count++;
+      if (it.mc_mid !== null && it.mc_mid !== undefined) map[w].mc_count++;
+    });
+    return Object.keys(map).map(function (k) { return map[k]; }).sort(function (a, b) { return b.item_count - a.item_count; });
+  }
+
+  function kujiFiltered() {
+    var f = S.kuji, ts = terms(f.q);
+    var out = S.items.filter(function (it) {
+      if (it.category !== '제일복권') return false;
+      if (f.work !== '전체' && (it.series || '기타') !== f.work) return false;
+      if (f.tier !== '전체' && (it.kuji_tier || '기타') !== f.tier) return false;
+      var tot = it.gj_stock + it.sd_stock;
+      if (f.status === '재고 있음' && tot <= 0) return false;
+      if (f.status === '품절' && tot > 0) return false;
+      if (f.status === '시세 있음' && (it.mc_mid === null || it.mc_mid === undefined)) return false;
+      return match(it, ts);
+    });
+    if (f.sort === 'midDesc') out.sort(function (a, b) { return (b.mc_mid || -1) - (a.mc_mid || -1); });
+    else if (f.sort === 'midAsc') out.sort(function (a, b) {
+      var x = a.mc_mid === null || a.mc_mid === undefined ? 1e12 : a.mc_mid;
+      var y = b.mc_mid === null || b.mc_mid === undefined ? 1e12 : b.mc_mid;
+      return x - y;
+    });
+    else if (f.sort === 'stockDesc') out.sort(function (a, b) { return (b.gj_stock + b.sd_stock) - (a.gj_stock + a.sd_stock); });
+    else if (f.sort === 'name') out.sort(function (a, b) { return a.name.localeCompare(b.name, 'ko'); });
+    return out;
+  }
+
+  /* ------------------------------------------------------------------ building blocks */
+  function stt(q) {
+    q = Number(q) || 0;
+    if (q === 0) return '<span class="stt out">품절</span>';
+    if (q <= 3) return '<span class="stt low">저재고</span>';
+    return '<span class="stt in">정상</span>';
+  }
+  function stat(label, val, cls) {
+    return '<div class="stat ' + (cls || '') + '"><span>' + label + '</span><b>' + val + '</b></div>';
+  }
+  function options(pairs, sel) {
+    return pairs.map(function (p) {
+      return '<option value="' + esc(p[0]) + '"' + (p[0] === sel ? ' selected' : '') + '>' + esc(p[1]) + '</option>';
+    }).join('');
+  }
+  function searchSvg() {
+    return '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>';
+  }
+  function urlsFor(it) {
+    var q = String(it.jp_query || it.name || '').trim();
+    var e = encodeURIComponent(q);
+    return {
+      mc: 'https://jp.mercari.com/search?keyword=' + e,
+      ya: 'https://auctions.yahoo.co.jp/search/search?p=' + e + '&ei=UTF-8',
+      yf: 'https://paypayfleamarket.yahoo.co.jp/search/' + e,
+      rk: 'https://search.rakuten.co.jp/search/mall/' + e + '/'
+    };
+  }
+  function platformLinks(u) {
+    return '<a class="go mc" href="' + esc(u.mc) + '" target="_blank" rel="noopener noreferrer">메루카리</a>' +
+      '<a class="go ya" href="' + esc(u.ya) + '" target="_blank" rel="noopener noreferrer">야후옥션</a>' +
+      '<a class="go yf" href="' + esc(u.yf) + '" target="_blank" rel="noopener noreferrer">야후후리마</a>' +
+      '<a class="go rk" href="' + esc(u.rk) + '" target="_blank" rel="noopener noreferrer">라쿠텐</a>';
+  }
+
+  /* ------------------------------------------------------------------ list renderers */
+  function scell(label, qty, price) {
+    var q = Number(qty) || 0;
+    return '<span class="scell' + (q === 0 ? ' dim' : '') + '"><small>' + label + '</small><b>' + fmt(q) + '개 ' + stt(q) + '</b><span class="price">' + toMoney(price) + '</span></span>';
+  }
+  function stockRow(it) {
+    var tot = it.gj_stock + it.sd_stock;
+    var meta = [it.series, it.brand].filter(Boolean).join(' · ') || '—';
+    var midCell = '<span class="scell mid' + (it.mc_mid === null || it.mc_mid === undefined ? ' dim' : '') + '"><small>💱 메루카리 중간가</small><b>' +
+      (it.mc_mid === null || it.mc_mid === undefined ? '—' : toMid(it.mc_mid)) + '</b><span class="price">' +
+      (it.mc_date ? shortDate(it.mc_date) + ' 확인' : '시세 없음') + '</span></span>';
+    return '<button type="button" class="srow" data-id="' + esc(it.id) + '">' +
+      thumbHtml(it, 52) +
+      '<span class="row-main">' +
+        '<span class="row-top"><span class="badge" data-cat="' + esc(it.category) + '">' + esc(it.category) + '</span><span class="code">' + esc(it.id) + '</span>' +
+          (tot === 0 ? '<span class="stt out">품절</span>' : (tot <= 3 ? '<span class="stt low">저재고</span>' : '')) + '</span>' +
+        '<span class="row-name">' + esc(it.name) + '</span>' +
+        '<span class="row-meta">' + esc(meta) + '</span>' +
+      '</span>' +
+      '<span class="row-stores">' + scell('국전', it.gj_stock, it.gj_price) + scell('신도림', it.sd_stock, it.sd_price) + midCell + '</span>' +
+    '</button>';
+  }
+  function stockListHtml() {
+    var list = stockList(), shown = list.slice(0, S.stock.limit);
+    var h = '<div class="result-line"><span><b>' + fmt(list.length) + '</b>종 중 <b>' + fmt(shown.length) + '</b>종 표시</span><span>항목을 누르면 상세 · 일본 4곳 검색</span></div>';
+    if (!list.length) {
+      return h + '<div class="state-box"><b>검색 결과가 없습니다</b><span>다른 검색어나 필터를 시도해 보세요.</span></div>';
+    }
+    h += '<div class="slist">' + shown.map(stockRow).join('') + '</div>';
+    if (list.length > shown.length) {
+      h += '<div class="more-wrap"><button type="button" class="more-btn" data-act="more-stock">더 보기 · ' + fmt(list.length - shown.length) + '종 남음</button></div>';
+    }
+    return h;
+  }
+
+  function marketCard(it) {
+    var u = urlsFor(it);
+    var priceBox;
+    if (it.mc_mid !== null && it.mc_mid !== undefined) {
+      var alt = S.currency === 'JPY' ? fmt(it.mc_mid) + '원' : '≈¥' + fmt(it.mc_mid / rate());
+      priceBox = '<div class="price-box">' +
+        '<div class="mid-row"><span class="mid-label">메루카리 중간가 <span style="font-weight:600;color:var(--faint)">(판매중·판매완료 중간)</span></span>' +
+        '<span class="mid-val">' + toMid(it.mc_mid) + '<small>' + alt + '</small></span></div>' +
+        '<div class="sub-prices">' +
+          '<span>판매중 <b>' + toMid(it.mc_sale_med) + '</b>' + (it.mc_sale_n ? ' <em>n=' + it.mc_sale_n + '</em>' : '') + '</span>' +
+          '<span>판매완료 <b>' + toMid(it.mc_sold_med) + '</b>' + (it.mc_sold_n ? ' <em>n=' + it.mc_sold_n + '</em>' : '') + '</span>' +
+        '</div>' +
+        '<div class="date-line">시세 확인일 ' + dotDate(it.mc_date) + '</div>' +
+      '</div>';
+    } else {
+      priceBox = '<div class="price-box"><div class="nomc">메루카리 시세 데이터가 없는 상품입니다. 아래 일본 4곳에서 직접 검색해 보세요.</div></div>';
+    }
+    var meta = [it.series, it.brand].filter(Boolean).join(' · ') || '—';
+    return '<article class="mcard" data-id="' + esc(it.id) + '">' +
+      '<div class="mcard-head">' + thumbHtml(it, 56) +
+        '<div class="mcard-info">' +
+          '<div class="mcard-top"><span class="badge" data-cat="' + esc(it.category) + '">' + esc(it.category) + '</span><span class="code">' + esc(it.id) + '</span></div>' +
+          '<h3 class="mcard-name">' + esc(it.name) + '</h3>' +
+          '<div class="mcard-meta">' + esc(meta) + '</div>' +
+        '</div>' +
+      '</div>' + priceBox +
+      '<div class="kw-line"><span class="kw-text" title="' + esc(it.jp_query) + '">🇯🇵 ' + esc(it.jp_query || '—') + '</span>' +
+        '<button type="button" class="copy-btn" data-copy="' + esc(it.jp_query || '') + '">복사</button></div>' +
+      '<div class="acts">' + platformLinks(u) + '</div>' +
+    '</article>';
+  }
+  function marketListHtml() {
+    var list = marketList(), shown = list.slice(0, S.market.limit);
+    var h = '<div class="result-line"><span><b>' + fmt(list.length) + '</b>종 중 <b>' + fmt(shown.length) + '</b>종 표시</span><span>카드를 누르면 상세 · 4곳 링크는 바로 열림</span></div>';
+    if (!list.length) {
+      return h + '<div class="state-box"><b>조건에 맞는 상품이 없습니다</b><span>검색어나 필터를 바꿔 보세요.</span></div>';
+    }
+    h += '<div class="mgrid">' + shown.map(marketCard).join('') + '</div>';
+    if (list.length > shown.length) {
+      h += '<div class="more-wrap"><button type="button" class="more-btn" data-act="more-market">더 보기 · ' + fmt(list.length - shown.length) + '종 남음</button></div>';
+    }
+    return h;
+  }
+
+  function kujiCard(it) {
+    var u = urlsFor(it);
+    var tot = it.gj_stock + it.sd_stock;
+    var dparts = [];
+    if (it.release_date) dparts.push('발매 ' + fmtRelease(it.release_date));
+    if (it.mc_date) dparts.push('시세 ' + shortDate(it.mc_date) + ' 확인');
+    var hasMid = !(it.mc_mid === null || it.mc_mid === undefined);
+    var midHtml = hasMid
+      ? '<div class="kmid"><small>메루카리 중간가</small><b>' + toMid(it.mc_mid) + '</b><em>' + shortDate(it.mc_date) + '</em></div>'
+      : '<div class="kmid"><small>메루카리 중간가</small><b style="color:var(--faint);font-size:12px">시세 없음</b><em></em></div>';
+    return '<article class="kcard" data-id="' + esc(it.id) + '">' +
+      '<div class="kthumb-wrap">' + thumbHtml(it, 86) + '<span class="tier ' + tierClass(it.kuji_tier) + '">' + esc(it.kuji_tier || '기타') + '</span></div>' +
+      '<div class="kcard-body">' +
+        '<div class="kset">' + esc(it.kuji_set || it.series || '') + '</div>' +
+        '<h3 class="kname">' + esc(it.name) + '</h3>' +
+        '<div class="kstock"><span>국전 <b>' + fmt(it.gj_stock) + '</b></span><span>신도림 <b>' + fmt(it.sd_stock) + '</b></span> ' + stt(tot) + '</div>' +
+        '<div class="kprice">국전 <b>' + toMoney(it.gj_price) + '</b> · 신도림 <b>' + toMoney(it.sd_price) + '</b></div>' +
+        midHtml +
+        (dparts.length ? '<div class="date-line">' + esc(dparts.join(' · ')) + '</div>' : '') +
+        '<div class="kacts">' + platformLinks(u) + '</div>' +
+        '<div class="kkw"><span class="kw-text" title="' + esc(it.jp_query) + '">🇯🇵 ' + esc(it.jp_query || '') + '</span>' +
+          '<button type="button" class="copy-btn" data-copy="' + esc(it.jp_query || '') + '">복사</button></div>' +
+      '</div>' +
+    '</article>';
+  }
+  function kujiListHtml() {
+    var list = kujiFiltered(), f = S.kuji;
+    var total = 0;
+    S.items.forEach(function (it) { if (it.category === '제일복권') total++; });
+    var h = '<div class="result-line"><span><b>' + fmt(list.length) + '</b>종 표시 <span style="color:var(--faint)">· 제일복권 전체 ' + fmt(total) + '종</span></span><span>' +
+      (f.work === '전체' ? '작품별 아카이브' : '작품: ' + esc(f.work)) + '</span></div>';
+    if (!list.length) {
+      return h + '<div class="state-box"><b>조건에 맞는 제일복권 상품이 없습니다</b><span>검색어나 필터를 바꿔 보세요.</span></div>';
+    }
+    if (f.sort === 'work') {
+      var works = kujiWorks(), order = {};
+      works.forEach(function (w, i) { order[w.work] = i; });
+      var groups = {}, keys = [];
+      list.forEach(function (it) {
+        var w = it.series || '기타';
+        if (!groups[w]) { groups[w] = []; keys.push(w); }
+        groups[w].push(it);
+      });
+      keys.sort(function (a, b) {
+        var x = order[a] === undefined ? 999 : order[a], y = order[b] === undefined ? 999 : order[b];
+        return x - y;
+      });
+      keys.forEach(function (w) {
+        var g = groups[w];
+        g.sort(function (a, b) {
+          var t = tierRank(a.kuji_tier) - tierRank(b.kuji_tier);
+          if (t) return t;
+          return String(a.id) < String(b.id) ? 1 : -1;
+        });
+        var inS = 0, mcN = 0;
+        g.forEach(function (it) { if (it.gj_stock + it.sd_stock > 0) inS++; if (it.mc_mid !== null && it.mc_mid !== undefined) mcN++; });
+        h += '<section class="kseries"><div class="kseries-head"><h2>' + esc(w) + '</h2>' +
+          '<span class="cnt"><b>' + fmt(g.length) + '</b>종</span>' +
+          '<span class="cnt">재고 있음 <b>' + fmt(inS) + '</b></span>' +
+          '<span class="cnt">시세 <b>' + fmt(mcN) + '</b></span></div>' +
+          '<div class="kgrid">' + g.map(kujiCard).join('') + '</div></section>';
+      });
+    } else {
+      h += '<div class="kgrid">' + list.map(kujiCard).join('') + '</div>';
+    }
+    return h;
+  }
+
+  /* ------------------------------------------------------------------ views */
+  function stockViewHtml() {
+    var f = S.stock;
+    var total = S.items.length, gjSum = 0, sdSum = 0, outN = 0, lowN = 0, mcN = 0;
+    var cats = {};
+    CATS.forEach(function (c) { cats[c] = 0; });
+    S.items.forEach(function (it) {
+      gjSum += it.gj_stock; sdSum += it.sd_stock;
+      var tot = it.gj_stock + it.sd_stock;
+      if (tot === 0) outN++; else if (tot <= 3) lowN++;
+      if (it.mc_mid !== null && it.mc_mid !== undefined) mcN++;
+      if (cats[it.category] !== undefined) cats[it.category]++;
+    });
+    var label = S.meta.captured_label || '스냅샷';
+    var h = '<div class="vhead"><div><h1>📦 재고·가격 조회</h1>' +
+      '<div class="vhead-sub">국전·신도림 재고와 판매가를 나란히 확인합니다.</div>' +
+      '<div class="meta-line">재고 기준 ' + esc(label) + ' · 상품 ' + fmt(total) + '종</div></div></div>';
+    h += '<div class="stat-row">' +
+      stat('전체 상품', fmt(total) + '종', '') +
+      stat('국전 재고', fmt(gjSum) + '개', 'teal') +
+      stat('신도림 재고', fmt(sdSum) + '개', 'blue') +
+      stat('품절(양매장 0)', fmt(outN) + '종', 'red') +
+      stat('저재고(≤3개)', fmt(lowN) + '종', 'amber') +
+      stat('메루카리 시세', fmt(mcN) + '종', 'orange') +
+    '</div>';
+    h += '<div class="toolbar">' +
+      '<div class="search-box">' + searchSvg() + '<input type="search" data-search="stock" value="' + esc(f.q) + '" placeholder="상품명 · 일본어 검색어 · 코드 · 작품 검색" autocomplete="off" aria-label="상품 검색"></div>' +
+      '<select class="select" data-select="stock-sort" aria-label="정렬">' +
+        options([['default', '기본(코드순)'], ['name', '이름순'], ['gjStock', '국전 재고 많은순'], ['sdStock', '신도림 재고 많은순'],
+          ['gjPrice', '국전 판매가 높은순'], ['sdPrice', '신도림 판매가 높은순'], ['midDesc', '메루카리 시세 높은순'], ['midAsc', '메루카리 시세 낮은순']], f.sort) +
+      '</select>' +
+    '</div>';
+    h += '<div class="toolbar"><div class="chips">' + CATS.map(function (c) {
+      return '<button type="button" class="chip' + (f.cat === c ? ' active' : '') + '" data-fkind="stock-cat" data-fval="' + esc(c) + '">' + esc(c) + ' <small>' + fmt(cats[c] || 0) + '</small></button>';
+    }).join('') + '</div></div>';
+    var stores = ['전체', '국전', '신도림', '품절'];
+    h += '<div class="toolbar"><div class="seg" role="group" aria-label="매장 필터">' + stores.map(function (s) {
+      return '<button type="button" class="' + (f.store === s ? 'active' : '') + '" data-fkind="stock-store" data-fval="' + esc(s) + '">' + esc(s) + '</button>';
+    }).join('') + '</div></div>';
+    h += '<div id="listArea">' + stockListHtml() + '</div>';
+    return h;
+  }
+
+  function marketViewHtml() {
+    var f = S.market;
+    var mcCount = 0;
+    var cats = {};
+    CATS.forEach(function (c) { cats[c] = 0; });
+    S.items.forEach(function (it) {
+      var has = it.mc_mid !== null && it.mc_mid !== undefined;
+      if (has) mcCount++;
+      if (f.scope === 'all' || has) { if (cats[it.category] !== undefined) cats[it.category]++; }
+    });
+    var label = S.meta.mc_label || '스냅샷';
+    var h = '<div class="vhead"><div><h1>🔍 시세 검색</h1>' +
+      '<div class="vhead-sub">메루카리 판매중·판매완료 중간가와 일본 4곳 바로가기.</div>' +
+      '<div class="meta-line">시세 기준 ' + esc(label) + ' · 메루카리 중간가 ' + fmt(mcCount) + ' / ' + fmt(S.items.length) + '종 · 환산 환율 <b style="color:var(--teal-hi)">1¥ = ' + rate() + '원</b>(기본값·수정 가능)</div></div></div>';
+    h += '<div class="toolbar">' +
+      '<div class="search-box">' + searchSvg() + '<input type="search" data-search="market" value="' + esc(f.q) + '" placeholder="상품명 · 일본어 검색어 · 코드 · 작품 검색" autocomplete="off" aria-label="시세 검색"></div>' +
+      '<select class="select" data-select="market-sort" aria-label="정렬">' +
+        options([['default', '기본(코드순)'], ['midAsc', '중간가 낮은순'], ['midDesc', '중간가 높은순'], ['recent', '최근 시세순'], ['name', '이름순']], f.sort) +
+      '</select>' +
+    '</div>';
+    h += '<div class="toolbar"><div class="chips">' + CATS.map(function (c) {
+      return '<button type="button" class="chip' + (f.cat === c ? ' active' : '') + '" data-fkind="market-cat" data-fval="' + esc(c) + '">' + esc(c) + ' <small>' + fmt(cats[c] || 0) + '</small></button>';
+    }).join('') + '</div></div>';
+    h += '<div class="toolbar"><div class="seg" role="group" aria-label="시세 범위">' +
+      '<button type="button" class="' + (f.scope === 'mc' ? 'active' : '') + '" data-fkind="market-scope" data-fval="mc">시세 있음 ' + fmt(mcCount) + '</button>' +
+      '<button type="button" class="' + (f.scope === 'all' ? 'active' : '') + '" data-fkind="market-scope" data-fval="all">전체 ' + fmt(S.items.length) + '</button>' +
+    '</div></div>';
+    h += '<div id="listArea">' + marketListHtml() + '</div>';
+    return h;
+  }
+
+  function kujiViewHtml() {
+    var f = S.kuji;
+    var works = kujiWorks();
+    var tot = 0, inStock = 0, mcN = 0, tierSet = {};
+    S.items.forEach(function (it) {
+      if (it.category !== '제일복권') return;
+      tot++;
+      if (it.gj_stock + it.sd_stock > 0) inStock++;
+      if (it.mc_mid !== null && it.mc_mid !== undefined) mcN++;
+      tierSet[it.kuji_tier || '기타'] = 1;
+    });
+    var tiers = ['전체'].concat(Object.keys(tierSet).sort(function (a, b) { return tierRank(a) - tierRank(b); }));
+    var label = S.meta.mc_label || '스냅샷';
+    var h = '<div class="vhead"><div><h1>🎟️ 제일복권 아카이브·시세</h1>' +
+      '<div class="vhead-sub">작품·상별 카드 그리드에서 재고·판매가·메루카리 중간가를 한눈에 봅니다.</div>' +
+      '<div class="meta-line">제일복권 ' + fmt(tot) + '종 · 작품 ' + fmt(works.length) + '개 · 시세 기준 ' + esc(label) + ' · 환율 1¥ = ' + rate() + '원</div></div></div>';
+    h += '<div class="stat-row">' +
+      stat('제일복권 상품', fmt(tot) + '종', 'orange') +
+      stat('작품(시리즈)', fmt(works.length) + '개', '') +
+      stat('재고 있음', fmt(inStock) + '종', 'teal') +
+      stat('품절', fmt(tot - inStock) + '종', 'red') +
+      stat('메루카리 시세', fmt(mcN) + '종', 'blue') +
+    '</div>';
+    h += '<div class="kworks" role="group" aria-label="작품 선택">' +
+      '<button type="button" class="chip' + (f.work === '전체' ? ' active' : '') + '" data-fkind="kuji-work" data-fval="전체">전체 <small>' + fmt(tot) + '</small></button>' +
+      works.map(function (w) {
+        return '<button type="button" class="chip' + (f.work === w.work ? ' active' : '') + '" data-fkind="kuji-work" data-fval="' + esc(w.work) + '">' + esc(w.work) + ' <small>' + fmt(w.item_count) + '</small></button>';
+      }).join('') +
+    '</div>';
+    h += '<div class="toolbar">' +
+      '<div class="search-box">' + searchSvg() + '<input type="search" data-search="kuji" value="' + esc(f.q) + '" placeholder="작품 · 세트 · 상 이름 · 코드 검색" autocomplete="off" aria-label="제일복권 검색"></div>' +
+      '<select class="select" data-select="kuji-tier" aria-label="상 등급">' +
+        options(tiers.map(function (t) { return [t, t === '전체' ? '전체 상' : t]; }), f.tier) + '</select>' +
+      '<select class="select" data-select="kuji-sort" aria-label="정렬">' +
+        options([['work', '작품별 정렬'], ['midDesc', '중간가 높은순'], ['midAsc', '중간가 낮은순'], ['stockDesc', '재고 많은순'], ['name', '이름순']], f.sort) + '</select>' +
+    '</div>';
+    var sts = ['전체', '재고 있음', '품절', '시세 있음'];
+    h += '<div class="toolbar"><div class="seg" role="group" aria-label="상태 필터">' + sts.map(function (s) {
+      return '<button type="button" class="' + (f.status === s ? 'active' : '') + '" data-fkind="kuji-status" data-fval="' + esc(s) + '">' + esc(s) + '</button>';
+    }).join('') + '</div></div>';
+    h += '<div id="listArea">' + kujiListHtml() + '</div>';
+    return h;
+  }
+
+  function renderList() {
+    var el = $('listArea');
+    if (!el) return;
+    if (S.view === 'stock') el.innerHTML = stockListHtml();
+    else if (S.view === 'market') el.innerHTML = marketListHtml();
+    else if (S.view === 'kuji') el.innerHTML = kujiListHtml();
+  }
+
+  function renderView() {
+    if (!S.session) return;
+    var viewEl = $('view');
+    if (!viewEl) return;
+    if (S.loading && !S.loaded) {
+      viewEl.innerHTML = '<div class="state-box" style="margin-top:24px"><div class="spinner"></div><b>사내 데이터를 불러오는 중…</b><span>로그인한 직원 권한으로 Supabase에서 재고·시세를 가져옵니다.</span></div>';
+      return;
+    }
+    if (S.loadError && !S.loaded) {
+      viewEl.innerHTML = '<div class="state-box err" style="margin-top:24px"><b>데이터를 불러오지 못했습니다</b><span>' + esc(S.loadError) + '</span><button type="button" class="btn" data-act="retry-load">다시 시도</button></div>';
+      return;
+    }
+    if (!S.items.length) {
+      viewEl.innerHTML = '<div class="state-box" style="margin-top:24px"><b>표시할 상품 데이터가 없습니다</b><span>Supabase에서 schema.sql 과 시드 SQL 을 실행했는지, RLS 정책(authenticated SELECT)이 적용됐는지 확인하세요.</span><button type="button" class="btn" data-act="retry-load">다시 불러오기</button></div>';
+      return;
+    }
+    if (S.view === 'stock') viewEl.innerHTML = stockViewHtml();
+    else if (S.view === 'market') viewEl.innerHTML = marketViewHtml();
+    else viewEl.innerHTML = kujiViewHtml();
+
+    var vm = VIEWS[S.view];
+    var t = $('tbTitle'); if (t) t.textContent = vm.title;
+    var e = $('tbEmoji'); if (e) e.textContent = vm.emoji;
+    var sub = $('tbSub'); if (sub) sub.textContent = vm.sub;
+    qsa('[data-view]').forEach(function (b) {
+      b.classList.toggle('active', b.getAttribute('data-view') === S.view);
+    });
+    qsa('[data-cur]').forEach(function (b) {
+      b.classList.toggle('active', b.getAttribute('data-cur') === S.currency);
+    });
+    updateRateBadge();
+  }
+  function updateRateBadge() {
+    var el = $('rateBadge');
+    if (!el) return;
+    el.innerHTML = '1¥ = <b>' + rate() + '원</b> 기본 환율';
+  }
+
+  /* ------------------------------------------------------------------ detail sheet */
+  function findItem(id) {
+    for (var i = 0; i < S.items.length; i++) if (S.items[i].id === id) return S.items[i];
+    return null;
+  }
+  function rangeText(min, max, n) {
+    var parts = [];
+    if (min !== null && min !== undefined && max !== null && max !== undefined) parts.push(toMid(min) + ' ~ ' + toMid(max));
+    if (n !== null && n !== undefined) parts.push('n=' + n);
+    return parts.join(' · ');
+  }
+  function sheetHtml(it) {
+    var u = urlsFor(it);
+    var hasMid = !(it.mc_mid === null || it.mc_mid === undefined);
+    var metaBits = [];
+    metaBits.push('<span class="badge" data-cat="' + esc(it.category) + '">' + esc(it.category) + '</span>');
+    metaBits.push('<span class="code">' + esc(it.id) + '</span>');
+    if (it.brand) metaBits.push('<span>' + esc(it.brand) + '</span>');
+    if (it.series) metaBits.push('<span>· ' + esc(it.series) + '</span>');
+
+    var market;
+    if (hasMid) {
+      var alt = S.currency === 'JPY' ? fmt(it.mc_mid) + '원 기준' : '¥' + fmt(it.mc_mid / rate()) + ' 환산';
+      market = '<div class="market-block">' +
+        '<div class="mid-big">' + toMid(it.mc_mid) + '<small>' + alt + '</small></div>' +
+        '<div class="mc-grid">' +
+          '<div class="mc-cell"><small>판매중 중앙값</small><b>' + toMid(it.mc_sale_med) + '</b><span>' + (rangeText(it.mc_sale_min, it.mc_sale_max, it.mc_sale_n) || '표본 없음') + '</span></div>' +
+          '<div class="mc-cell"><small>판매완료 중앙값</small><b>' + toMid(it.mc_sold_med) + '</b><span>' + (rangeText(it.mc_sold_min, it.mc_sold_max, it.mc_sold_n) || '표본 없음') + '</span></div>' +
+        '</div>' +
+        (it.mc_note ? '<div class="mc-note">※ ' + esc(it.mc_note) + '</div>' : '') +
+      '</div>';
+    } else {
+      market = '<div class="market-block"><div class="nomc">메루카리 중간가 시세가 없는 상품입니다.<br>아래 일본 4곳에서 일본어 검색어로 직접 확인해 보세요.</div></div>';
+    }
+
+    var kujiInfo = '';
+    if (it.category === '제일복권') {
+      var rel = '미기재';
+      if (it.release_date) {
+        rel = fmtRelease(it.release_date);
+        if (it.release_note && it.release_note !== it.release_date) rel += ' (' + it.release_note + ')';
+      }
+      kujiInfo = '<div class="detail-sec"><div class="detail-h"><span>제일복권 정보</span></div>' +
+        '<div class="jp-block"><dl class="kv-list">' +
+          '<dt>상 등급</dt><dd><span class="tier ' + tierClass(it.kuji_tier) + '" style="position:static;display:inline-block">' + esc(it.kuji_tier || '기타') + '</span></dd>' +
+          '<dt>세트</dt><dd>' + esc(it.kuji_set || '—') + '</dd>' +
+          '<dt>발매일</dt><dd>' + esc(rel) + '</dd>' +
+        '</dl></div></div>';
+    }
+
+    var online = (it.online_price && it.online_price > 0)
+      ? '<div class="dcard" style="margin-top:8px"><small>온라인 판매가</small><div class="big">' + toMoney(it.online_price) + '</div></div>'
+      : '';
+
+    return '<div class="sheet-backdrop" data-act="sheet-bg">' +
+      '<aside class="sheet" role="dialog" aria-modal="true" aria-label="상품 상세">' +
+        '<div class="sheet-head"><b>상품 상세 · ' + esc(it.id) + '</b><button type="button" class="sheet-close" data-act="close-sheet" aria-label="닫기">✕</button></div>' +
+        '<div class="sheet-hero">' + thumbHtml(it, 128) +
+          '<div style="min-width:0"><div class="sheet-name">' + esc(it.name) + '</div>' +
+          '<div class="sheet-meta">' + metaBits.join('') + '</div></div>' +
+        '</div>' +
+        '<div class="detail-grid">' +
+          '<div class="dcard"><small>국전 재고 · 판매가</small><div class="big">' + fmt(it.gj_stock) + '개 ' + stt(it.gj_stock) + '</div><div class="sub">' + toMoney(it.gj_price) + '</div></div>' +
+          '<div class="dcard"><small>신도림 재고 · 판매가</small><div class="big">' + fmt(it.sd_stock) + '개 ' + stt(it.sd_stock) + '</div><div class="sub">' + toMoney(it.sd_price) + '</div></div>' +
+        '</div>' + online +
+        '<div class="detail-sec"><div class="detail-h"><span>메루카리 시세</span><span>' + (it.mc_date ? '확인일 ' + dotDate(it.mc_date) : '시세 없음') + '</span></div>' + market + '</div>' +
+        '<div class="detail-sec"><div class="detail-h"><span>일본 4곳 검색</span><span style="font-weight:600;color:var(--faint)">일본어 검색어</span></div>' +
+          '<div class="jp-block">' +
+            '<div class="jp-line"><div class="jp-text">' + esc(it.jp_query || '—') + '</div>' +
+              '<button type="button" class="copy-btn" data-copy="' + esc(it.jp_query || '') + '">복사</button></div>' +
+            '<div class="jp-acts">' + platformLinks(u) + '</div>' +
+          '</div>' +
+        '</div>' + kujiInfo +
+      '</aside>' +
+    '</div>';
+  }
+  function openSheet(id) {
+    var it = findItem(id);
+    if (!it) return;
+    S.sheetId = id;
+    var root = $('sheetRoot');
+    if (!root) return;
+    root.innerHTML = sheetHtml(it);
+    document.body.style.overflow = 'hidden';
+  }
+  function closeSheet() {
+    var root = $('sheetRoot');
+    if (root) root.innerHTML = '';
+    S.sheetId = null;
+    document.body.style.overflow = '';
+  }
+
+  /* ------------------------------------------------------------------ login / splash */
+  function renderSplash(msg) {
+    if (!appEl) appEl = $('app');
+    appEl.innerHTML = '<div class="splash"><div class="spinner" aria-hidden="true"></div><p>' + esc(msg || '불러오는 중…') + '</p></div>';
+  }
+  function renderLogin(mode, errMsg) {
+    if (!appEl) appEl = $('app');
+    closeSheet();
+    if (mode === 'unconfigured') {
+      appEl.innerHTML =
+        '<div class="login-wrap"><div class="login-card">' +
+          '<div class="login-brand">' + logoMark('') + '<div><small>ANILABS INTERNAL</small><b>애니랩스 사내 관리</b></div></div>' +
+          '<span class="login-badge warn">⏳ Supabase 연결 대기 중</span>' +
+          '<h1 class="login-title">사내 포털 설정이 필요합니다</h1>' +
+          '<p class="login-sub">site/config.js 에 Supabase 프로젝트 정보를 입력하면 직원 로그인이 열립니다. 지금은 어떤 재고·시세 데이터도 불러오지 않습니다.</p>' +
+          '<ol class="login-steps">' +
+            '<li><span class="num">1</span><span><b>Supabase 프로젝트 생성</b> — 콘솔에서 새 프로젝트를 만듭니다.</span></li>' +
+            '<li><span class="num">2</span><span><b>스키마·시드 실행</b> — supabase/schema.sql 과 시드 SQL 을 SQL Editor 에서 실행합니다.</span></li>' +
+            '<li><span class="num">3</span><span><b>직원 계정 추가</b> — Authentication → Users → Add user (이메일·비밀번호).</span></li>' +
+            '<li><span class="num">4</span><span><b>config.js 입력</b> — SUPABASE_URL · SUPABASE_ANON_KEY(공개 키)만 입력합니다.</span></li>' +
+          '</ol>' +
+          '<div class="login-note"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 018 0v4"/></svg>' +
+            '<span>관리자 비밀 키(service role)는 절대 넣지 마세요. 모든 데이터는 로그인한 직원에게만 RLS 로 열람됩니다.</span></div>' +
+          '<div class="login-foot">ANILABS · INTERNAL PORTAL v1</div>' +
+        '</div></div>';
+      return;
+    }
+    appEl.innerHTML =
+      '<div class="login-wrap"><div class="login-card">' +
+        '<div class="login-brand">' + logoMark('') + '<div><small>ANILABS INTERNAL</small><b>애니랩스 사내 관리</b></div></div>' +
+        '<h1 class="login-title">직원 로그인</h1>' +
+        '<p class="login-sub">재고·가격 조회 · 메루카리 시세 · 제일복권 아카이브</p>' +
+        '<div class="form-error" id="loginError" role="alert"' + (errMsg ? '' : ' hidden') + '>' + (errMsg ? '⚠ ' + esc(errMsg) : '') + '</div>' +
+        '<form id="loginForm" novalidate>' +
+          '<div class="field"><label for="loginEmail">이메일</label><input id="loginEmail" type="email" name="email" autocomplete="username" inputmode="email" placeholder="name@anilabs.kr" required></div>' +
+          '<div class="field"><label for="loginPw">비밀번호</label><input id="loginPw" type="password" name="password" autocomplete="current-password" placeholder="비밀번호" required></div>' +
+          '<button class="btn primary" type="submit" id="loginBtn">로그인</button>' +
+        '</form>' +
+        '<div class="login-note"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 018 0v4"/></svg>' +
+          '<span>직원 계정으로만 이용할 수 있습니다. 로그인 전에는 어떤 재고·시세 데이터도 표시되지 않으며, 인증 후 Supabase RLS 로 허용된 직원만 데이터를 읽습니다.</span></div>' +
+        '<div class="login-foot">ANILABS · INTERNAL PORTAL v1</div>' +
+      '</div></div>';
+  }
+  function setLoginError(msg) {
+    var el = $('loginError');
+    if (!el) return;
+    if (msg) { el.hidden = false; el.textContent = '⚠ ' + msg; }
+    else { el.hidden = true; el.textContent = ''; }
+  }
+  function loginErrorMessage(res) {
+    var d = res && res.data ? res.data : {};
+    var raw = String(d.error_description || d.msg || d.message || d.error || '').toLowerCase();
+    if (res && res.status === 429) return '로그인 시도가 너무 많습니다. 잠시 후 다시 시도해 주세요.';
+    if (raw.indexOf('email not confirmed') >= 0) return '이메일 인증이 완료되지 않았습니다. 관리자에게 문의하세요.';
+    if (raw.indexOf('invalid') >= 0 || raw.indexOf('credentials') >= 0 || (res && res.status === 400)) return '이메일 또는 비밀번호가 올바르지 않습니다.';
+    return '로그인에 실패했습니다. 이메일·비밀번호를 확인해 주세요.';
+  }
+  function doLogin() {
+    if (S.loginBusy) return;
+    var emailEl = $('loginEmail'), pwEl = $('loginPw'), btn = $('loginBtn');
+    if (!emailEl || !pwEl) return;
+    var email = emailEl.value.trim(), pw = pwEl.value;
+    if (!email || !pw) { setLoginError('이메일과 비밀번호를 모두 입력해 주세요.'); return; }
+    S.loginBusy = true;
+    setLoginError('');
+    if (btn) { btn.disabled = true; btn.textContent = '로그인 중…'; }
+    authPassword(email, pw).then(function (res) {
+      if (res.ok && res.data && res.data.access_token) {
+        applyTokenResponse(res.data, email);
+        S.loginBusy = false;
+        S.view = 'stock'; S.loaded = false; S.loadError = '';
+        S.items = []; S.meta = {}; S.kujiSeries = [];
+        S.stock = { q: '', cat: '전체', store: '전체', sort: 'default', limit: LIMIT_STOCK };
+        S.market = { q: '', cat: '전체', scope: 'mc', sort: 'default', limit: LIMIT_MARKET };
+        S.kuji = { q: '', work: '전체', tier: '전체', status: '전체', sort: 'work' };
+        renderShell();
+        loadData();
+      } else {
+        S.loginBusy = false;
+        if (btn) { btn.disabled = false; btn.textContent = '로그인'; }
+        setLoginError(loginErrorMessage(res));
+      }
+    }).catch(function () {
+      S.loginBusy = false;
+      if (btn) { btn.disabled = false; btn.textContent = '로그인'; }
+      setLoginError('Supabase에 연결할 수 없습니다. URL과 네트워크를 확인해 주세요.');
+    });
+  }
+  function doLogout() {
+    var token = S.session && S.session.access_token;
+    if (token && S.configured) {
+      try { authLogout(token).catch(function () {}); } catch (e) {}
+    }
+    clearSession();
+    S.session = null; S.items = []; S.meta = {}; S.kujiSeries = [];
+    S.loaded = false; S.loading = false; S.loadError = '';
+    S.loginBusy = false;
+    renderLogin('login', '');
+  }
+
+  /* ------------------------------------------------------------------ shell */
+  function navItem(view, ico, title, sub) {
+    return '<button type="button" class="nav-item" data-view="' + view + '"><span class="nav-ico">' + ico + '</span>' +
+      '<span class="nav-label"><b>' + title + '</b><small>' + sub + '</small></span></button>';
+  }
+  function tabItem(view, ico, label) {
+    return '<button type="button" class="tab-item" data-view="' + view + '"><span class="ti">' + ico + '</span><span>' + label + '</span></button>';
+  }
+  function initialOf(email) {
+    var e = String(email || '?').trim();
+    return e ? e.charAt(0).toUpperCase() : '?';
+  }
+  function renderShell() {
+    if (!appEl) appEl = $('app');
+    appEl.innerHTML =
+      '<div class="app">' +
+        '<aside class="sidebar">' +
+          '<div class="brand">' + logoMark('sm') + '<div class="brand-text"><b>애니랩스</b><small>사내 관리</small></div></div>' +
+          '<nav class="nav" aria-label="주 메뉴">' +
+            navItem('stock', '📦', '재고·가격 조회', '국전 · 신도림') +
+            navItem('market', '🔍', '시세 검색', '메루카리 중간가') +
+            navItem('kuji', '🎟️', '제일복권 아카이브', '아카이브 · 시세') +
+          '</nav>' +
+          '<div class="side-foot">' +
+            '<div class="user-chip"><span class="user-av">' + esc(initialOf(S.session && S.session.email)) + '</span>' +
+              '<div><b id="sideEmail">' + esc((S.session && S.session.email) || '') + '</b><small>직원 계정 · Supabase Auth</small></div></div>' +
+            '<button type="button" class="btn ghost sm" data-act="logout">로그아웃</button>' +
+          '</div>' +
+        '</aside>' +
+        '<div class="main">' +
+          '<header class="topbar">' +
+            '<div class="tb-title"><span class="tb-emoji" id="tbEmoji">📦</span><b id="tbTitle">재고·가격 조회</b><span class="tb-sub" id="tbSub">국전 · 신도림</span></div>' +
+            '<div class="tb-right">' +
+              '<div class="cur-toggle" role="group" aria-label="통화 전환">' +
+                '<button type="button" data-cur="KRW">₩ 원</button>' +
+                '<button type="button" data-cur="JPY">¥ 엔</button>' +
+              '</div>' +
+              '<span class="rate-badge" id="rateBadge" title="config.js의 JPY_TO_KRW_RATE 기본 환율로 환산합니다. 수정 가능."></span>' +
+              '<button type="button" class="icon-btn mobile-logout" data-act="logout" aria-label="로그아웃" title="로그아웃">⎋</button>' +
+            '</div>' +
+          '</header>' +
+          '<main class="view" id="view"></main>' +
+        '</div>' +
+        '<nav class="tabbar" aria-label="하단 메뉴">' +
+          tabItem('stock', '📦', '재고') +
+          tabItem('market', '🔍', '시세') +
+          tabItem('kuji', '🎟️', '제일복권') +
+        '</nav>' +
+        '<div id="sheetRoot"></div>' +
+        '<div id="toast" class="toast" role="status" aria-live="polite"></div>' +
+      '</div>';
+    updateRateBadge();
+  }
+
+  /* ------------------------------------------------------------------ toast / copy */
+  function toast(msg) {
+    var el = $('toast');
+    if (!el) return;
+    el.textContent = msg;
+    el.classList.add('show');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(function () { el.classList.remove('show'); }, 1900);
+  }
+  function copyText(text) {
+    text = String(text || '');
+    if (!text) return;
+    function fallback() {
+      try {
+        var ta = document.createElement('textarea');
+        ta.value = text; ta.setAttribute('readonly', '');
+        ta.style.position = 'fixed'; ta.style.opacity = '0';
+        document.body.appendChild(ta); ta.select();
+        var ok = document.execCommand('copy');
+        document.body.removeChild(ta);
+        toast(ok ? '일본어 검색어를 복사했습니다' : '복사에 실패했습니다');
+      } catch (e) { toast('복사에 실패했습니다'); }
+    }
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(function () { toast('일본어 검색어를 복사했습니다'); }, fallback);
+    } else fallback();
+  }
+
+  /* ------------------------------------------------------------------ actions */
+  function setView(v) {
+    if (!S.session || !VIEWS[v] || S.view === v) return;
+    S.view = v;
+    closeSheet();
+    renderView();
+    try { window.scrollTo(0, 0); } catch (e) {}
+  }
+  function setCurrency(c) {
+    if (c !== 'KRW' && c !== 'JPY') return;
+    if (S.currency === c) return;
+    S.currency = c;
+    try { localStorage.setItem(LS_CUR, c); } catch (e) {}
+    if (S.session && S.loaded) renderView();
+  }
+  function setFilter(kind, val) {
+    if (kind === 'stock-cat') { S.stock.cat = val; S.stock.limit = LIMIT_STOCK; }
+    else if (kind === 'stock-store') { S.stock.store = val; S.stock.limit = LIMIT_STOCK; }
+    else if (kind === 'market-cat') { S.market.cat = val; S.market.limit = LIMIT_MARKET; }
+    else if (kind === 'market-scope') { S.market.scope = val; S.market.limit = LIMIT_MARKET; }
+    else if (kind === 'kuji-work') { S.kuji.work = val; }
+    else if (kind === 'kuji-status') { S.kuji.status = val; }
+    else return;
+    renderView();
+  }
+  function handleAct(el, e) {
+    var act = el.getAttribute('data-act');
+    if (act === 'logout') { doLogout(); return; }
+    if (act === 'retry-load') { loadData(); return; }
+    if (act === 'more-stock') { S.stock.limit += LIMIT_STOCK; renderList(); return; }
+    if (act === 'more-market') { S.market.limit += LIMIT_MARKET; renderList(); return; }
+    if (act === 'close-sheet') { closeSheet(); return; }
+    if (act === 'sheet-bg') { if (e.target === el) closeSheet(); return; }
+  }
+
+  function onDocClick(e) {
+    var t = e.target;
+    if (!t || !t.closest) return;
+    var cp = t.closest('[data-copy]');
+    if (cp) { e.preventDefault(); e.stopPropagation(); copyText(cp.getAttribute('data-copy')); return; }
+    var cur = t.closest('[data-cur]');
+    if (cur) { setCurrency(cur.getAttribute('data-cur')); return; }
+    var vw = t.closest('[data-view]');
+    if (vw) { setView(vw.getAttribute('data-view')); return; }
+    var act = t.closest('[data-act]');
+    if (act) { handleAct(act, e); return; }
+    var a = t.closest('a');
+    if (a) return;
+    var f = t.closest('[data-fkind]');
+    if (f) { setFilter(f.getAttribute('data-fkind'), f.getAttribute('data-fval')); return; }
+    var idEl = t.closest('[data-id]');
+    if (idEl) { openSheet(idEl.getAttribute('data-id')); return; }
+  }
+  function onDocInput(e) {
+    var t = e.target;
+    if (!t || !t.dataset || !t.dataset.search) return;
+    var k = t.dataset.search;
+    if (!S[k]) return;
+    S[k].q = t.value;
+    if (k === 'stock') S.stock.limit = LIMIT_STOCK;
+    if (k === 'market') S.market.limit = LIMIT_MARKET;
+    renderList();
+  }
+  function onDocChange(e) {
+    var t = e.target;
+    if (!t || !t.dataset || !t.dataset.select) return;
+    var key = t.dataset.select, v = t.value;
+    if (key === 'stock-sort') { S.stock.sort = v; S.stock.limit = LIMIT_STOCK; }
+    else if (key === 'market-sort') { S.market.sort = v; S.market.limit = LIMIT_MARKET; }
+    else if (key === 'kuji-tier') { S.kuji.tier = v; }
+    else if (key === 'kuji-sort') { S.kuji.sort = v; }
+    else return;
+    renderView();
+  }
+  function onDocSubmit(e) {
+    if (e.target && e.target.id === 'loginForm') { e.preventDefault(); doLogin(); }
+  }
+  function onDocKey(e) {
+    if (e.key === 'Escape') closeSheet();
+  }
+
+  /* ------------------------------------------------------------------ boot */
+  function boot() {
+    appEl = $('app');
+    S.configured = isConfigured();
+    try { S.currency = localStorage.getItem(LS_CUR) === 'JPY' ? 'JPY' : 'KRW'; } catch (e) { S.currency = 'KRW'; }
+    if (!S.configured) { renderLogin('unconfigured'); return; }
+    var sess = loadSession();
+    if (!sess) { renderLogin('login', ''); return; }
+    S.session = sess;
+    renderSplash('로그인 상태 확인 중…');
+    ensureFresh().then(function () {
+      return authUser(S.session.access_token);
+    }).then(function (r) {
+      if (r.status === 401) throw { auth: true };
+      if (!r.ok) throw { net: true };
+      if (r.data && r.data.email) { S.session.email = r.data.email; saveSession(S.session); }
+      renderShell();
+      loadData();
+    }).catch(function (err) {
+      if (err && err.auth) {
+        clearSession(); S.session = null;
+        renderLogin('login', '로그인 세션이 만료되었습니다. 다시 로그인해 주세요.');
+      } else {
+        renderLogin('login', 'Supabase에 연결할 수 없습니다. 잠시 후 다시 시도해 주세요.');
+      }
+    });
+  }
+
+  function init() {
+    document.addEventListener('click', onDocClick);
+    document.addEventListener('input', onDocInput);
+    document.addEventListener('change', onDocChange);
+    document.addEventListener('submit', onDocSubmit);
+    document.addEventListener('keydown', onDocKey);
+    boot();
+  }
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
+  else init();
+
+  /* 테스트/검증용 읽기 전용 상태 노출(토큰·세션은 노출하지 않음) */
+  window.__anilabs = {
+    state: function () {
+      var out = {
+        configured: S.configured, loggedIn: !!S.session, email: S.session ? S.session.email : '',
+        view: S.view, currency: S.currency, loaded: S.loaded, loading: S.loading,
+        items: S.items.length, meta: S.meta, sheetId: S.sheetId, rate: rate(),
+        stockCount: null, marketCount: null, kujiCount: null,
+        filters: { stock: S.stock, market: S.market, kuji: S.kuji }
+      };
+      if (S.loaded) {
+        if (S.view === 'stock') out.stockCount = stockList().length;
+        if (S.view === 'market') out.marketCount = marketList().length;
+        if (S.view === 'kuji') out.kujiCount = kujiFiltered().length;
+      }
+      return out;
+    }
+  };
+})();
