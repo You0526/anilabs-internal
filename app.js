@@ -45,7 +45,7 @@
     stock: { q: '', cat: '전체', store: '전체', sort: 'default', limit: LIMIT_STOCK },
     market: { q: '', cat: '전체', scope: 'mc', sort: 'default', limit: LIMIT_MARKET },
     kuji: { q: '', work: '전체', tier: '전체', status: '전체', sort: 'work' },
-    rel: { q: '', status: '전체', view: 'date', year: '전체', init: '전체' },
+    rel: { q: '', status: '전체', view: 'date', year: '전체', group: '전체', init: '전체', featAll: false },
     relOpen: null,
     lb: null
   };
@@ -687,6 +687,47 @@
   var REL_INITIALS = ['ㄱ', 'ㄴ', 'ㄷ', 'ㄹ', 'ㅁ', 'ㅂ', 'ㅅ', 'ㅇ', 'ㅈ', 'ㅊ', 'ㅋ', 'ㅌ', 'ㅍ', 'ㅎ', 'A-Z', '0-9'];
   var REL_CHO = 'ㄱㄲㄴㄷㄸㄹㅁㅂㅃㅅㅆㅇㅈㅉㅊㅋㅌㅍㅎ';
   function relWork(it) { return String(it.work_ko || it.ip_ko || (it.title_ko || it.title) || '').trim(); }
+  /* 대표 만화·애니 작품 그룹 — work_ko 가 조금씩 달라도(포켓몬 / 포켓몬 30주년, 건담 시리즈 등) 하나로 묶는다 */
+  var REL_FEATURED_RULES = [
+    ['원피스', '원피스'], ['onepiece', '원피스'], ['드래곤볼', '드래곤볼'],
+    ['히어로 아카데미아', '나의 히어로 아카데미아'], ['홀로라이브', '홀로라이브'], ['나루토', '나루토'],
+    ['주술회전', '주술회전'], ['귀멸', '귀멸의 칼날'], ['죠죠', '죠죠의 기묘한 모험'],
+    ['포켓몬', '포켓몬'], ['건담', '건담'], ['에반게리온', '에반게리온'], ['하이큐', '하이큐!!'],
+    ['진격의 거인', '진격의 거인'], ['헌터', '헌터×헌터'], ['블루 아카이브', '블루 아카이브'],
+    ['체인소', '체인소 맨'], ['학원 아이돌마스터', '학원 아이돌마스터'], ['토이 스토리', '토이 스토리'],
+    ['짱구', '짱구는 못말려'], ['mofusand', 'mofusand'], ['고지라', '고지라'], ['나츠메', '나츠메 우인장'],
+    ['nikke', '승리의 여신: NIKKE'], ['다마고치', '다마고치'], ['tamagotchi', '다마고치'],
+    ['디즈니', '디즈니'], ['프리큐어', '프리큐어'], ['우마무스메', '우마무스메 프리티 더비'],
+    ['카드캡터', '카드캡터 사쿠라'], ['스트리트 파이터', '스트리트 파이터'], ['킹덤', '킹덤'],
+    ['마리오', '슈퍼 마리오'], ['곰돌이 푸', '곰돌이 푸'], ['fate', 'Fate/Grand Order'],
+    ['냥코', '냥코 대전쟁'], ['5등분', '5등분의 신부'], ['해리 포터', '해리 포터'], ['bleach', 'BLEACH'],
+    ['페르소나', '페르소나'], ['가면라이더', '가면라이더'], ['울트라맨', '울트라맨'], ['도라에몽', '도라에몽'],
+    ['최애의 아이', '최애의 아이'], ['프리렌', '장송의 프리렌'], ['블루 록', '블루 록'], ['도쿄 구울', '도쿄 구울'],
+    ['death note', 'DEATH NOTE'], ['은혼', '은혼'], ['베르세르크', '베르세르크'], ['공각기동대', '공각기동대'],
+    ['톰과 제리', '톰과 제리'], ['스폰지밥', '스폰지밥'], ['스플래툰', '스플래툰'], ['동물의 숲', '동물의 숲'],
+    ['커비', '별의 커비'], ['무민', '무민'], ['근육맨', '근육맨'], ['스미코', '스미코구라시'],
+    ['오란', '오란고교 호스트부'], ['리락쿠마', '리락쿠마'], ['오분구', '오분구와 함께'],
+    ['카와이소니', '카와이소니!'], ['파워퍼프', '파워퍼프 걸즈'], ['to love', 'To LOVE'], ['아이카츠', '아이카츠!'],
+    ['케로로', '케로로 중사'], ['바키', '바키'], ['유☆유☆', '유☆유☆백서'], ['카이지', '카이지'],
+    ['오버로드', '오버로드'], ['단다단', '단다단'], ['마리지', '마리지 톡신'], ['카구라바치', '카구라바치'],
+    ['붕괴', '붕괴: 스타레일'], ['fairy tail', 'FAIRY TAIL'], ['메이드 인 어비스', '메이드 인 어비스'],
+    ['약사', '약사의 혼잣말'], ['슬라임', '전생했더니 슬라임이었던 건에 대하여']
+  ];
+  var REL_FEATURED = [];
+  (function () {
+    for (var i = 0; i < REL_FEATURED_RULES.length; i++) {
+      var g = REL_FEATURED_RULES[i][1];
+      if (g && REL_FEATURED.indexOf(g) < 0) REL_FEATURED.push(g);
+    }
+  })();
+  function featuredGroup(it) {
+    var s = relWork(it).toLowerCase();
+    if (!s) return '';
+    for (var i = 0; i < REL_FEATURED_RULES.length; i++) {
+      if (s.indexOf(REL_FEATURED_RULES[i][0]) >= 0) return REL_FEATURED_RULES[i][1];
+    }
+    return '';
+  }
   function relInitial(str) {
     var s = String(str || '').trim();
     if (!s) return '';
@@ -717,12 +758,13 @@
     for (var i = 0; i < ts.length; i++) { if (h.indexOf(ts[i]) < 0) return false; }
     return true;
   }
-  function relBaseFiltered(skipInit) {
+  function relBaseFiltered(skipInit, skipGroup) {
     var f = S.rel, ts = terms(f.q);
     return (S.releases || []).filter(function (it) {
       if (f.status === '발매 예정' && relState(it) !== 'upcoming') return false;
       if (f.status === '최근 발매' && relState(it) !== 'recent') return false;
       if (f.year && f.year !== '전체' && relYear(it) !== f.year) return false;
+      if (!skipGroup && f.group && f.group !== '전체' && featuredGroup(it) !== f.group) return false;
       if (!skipInit && f.init && f.init !== '전체' && relInitial(relWork(it)) !== f.init) return false;
       return relMatch(it, ts);
     });
@@ -819,6 +861,7 @@
     var f = S.rel;
     var mode = f.view === 'work' ? '작품·자음순' : '발매일순';
     var bits = [mode];
+    if (f.group && f.group !== '전체') bits.push('작품 ' + f.group);
     if (f.init !== '전체') bits.push('초성 ' + f.init);
     if (f.year !== '전체') bits.push(f.year + '년');
     bits.push('공식 1kuji.com');
@@ -897,6 +940,14 @@
     var initTotal = 0;
     REL_INITIALS.forEach(function (x) { initTotal += (initCnt[x] || 0); });
     var years = ['전체'].concat(Object.keys(yearCnt).sort().reverse());
+    var groupCnt = {}, groupTotal = 0;
+    relBaseFiltered(true, true).forEach(function (it) {
+      groupTotal++;
+      var g = featuredGroup(it);
+      if (g) groupCnt[g] = (groupCnt[g] || 0) + 1;
+    });
+    var featKeys = REL_FEATURED.filter(function (g) { return groupCnt[g]; });
+    if (f.group && f.group !== '전체' && featKeys.indexOf(f.group) < 0) featKeys.push(f.group);
 
     var h = kujiSubtabsHtml();
     h += '<div class="vhead"><div><h1>🎟️ 제일복권 발매·예정 라인업</h1>' +
@@ -925,10 +976,18 @@
           return '<button type="button" class="' + (f.status === s ? 'active' : '') + '" data-fkind="rel-status" data-fval="' + esc(s) + '">' + esc(s) + '</button>';
         }).join('') + '</div>' +
       '</div>' +
-      '<div class="relfilter"><span class="relflabel">발매 연도</span><div class="chips rel-years">' + years.map(function (y) {
-        var cnt = y === '전체' ? all.length : (yearCnt[y] || 0);
-        return '<button type="button" class="chip' + (f.year === y ? ' active' : '') + '" data-fkind="rel-year" data-fval="' + esc(y) + '">' + (y === '전체' ? '전체' : esc(y) + '년') + ' <small>' + fmt(cnt) + '</small></button>';
-      }).join('') + '</div></div>' +
+      '<div class="relfilter relyearfilter"><span class="relflabel">발매 연도</span>' +
+        '<div class="relyearrow">' +
+          '<button type="button" class="chip relyear-all' + (f.year === '전체' ? ' active' : '') + '" data-fkind="rel-year" data-fval="전체">전체 <small>' + fmt(all.length) + '</small></button>' +
+          '<div class="relyears" role="listbox" aria-label="발매 연도 스크롤 선택" tabindex="0">' +
+            years.filter(function (y) { return y !== '전체'; }).map(function (y) {
+              var cnt = yearCnt[y] || 0;
+              return '<button type="button" role="option" aria-selected="' + (f.year === y ? 'true' : 'false') + '" class="ryear' + (f.year === y ? ' active' : '') + '" data-fkind="rel-year" data-fval="' + esc(y) + '">' + esc(y) + '년 <small>' + fmt(cnt) + '종</small></button>';
+            }).join('') +
+          '</div>' +
+          '<span class="relyearhint" aria-hidden="true">↕<br>스크롤</span>' +
+        '</div>' +
+      '</div>' +
       '<div class="relfilter"><span class="relflabel">작품 초성</span><div class="chips rel-inits">' +
         '<button type="button" class="chip initchip' + (f.init === '전체' ? ' active' : '') + '" data-fkind="rel-init" data-fval="전체">전체</button>' +
         REL_INITIALS.map(function (ini) {
@@ -936,6 +995,29 @@
           return '<button type="button" class="chip initchip' + (f.init === ini ? ' active' : '') + (n ? '' : ' dim') + '" data-fkind="rel-init" data-fval="' + esc(ini) + '">' + esc(ini) + (n ? ' <small>' + fmt(n) + '</small>' : '') + '</button>';
         }).join('') +
       '</div></div>' +
+    '</div>';
+    var FEAT_LIMIT = 18;
+    var shownKeys = featKeys.slice();
+    var hiddenN = 0;
+    if (!f.featAll && shownKeys.length > FEAT_LIMIT) {
+      hiddenN = shownKeys.length - FEAT_LIMIT;
+      shownKeys = shownKeys.slice(0, FEAT_LIMIT);
+      if (f.group && f.group !== '전체' && shownKeys.indexOf(f.group) < 0) {
+        shownKeys.push(f.group);
+        hiddenN--;
+      }
+    }
+    h += '<div class="relfeat" role="group" aria-label="대표 만화·애니 작품 그룹">' +
+      '<div class="relfeat-head"><span class="relfeat-title">⭐ 인기 작품 바로가기</span><span class="relfeat-sub">대표 만화·애니 작품만 모아 보기 · 다시 누르면 해제</span></div>' +
+      '<div class="relfeat-chips">' +
+        '<button type="button" class="chip featchip' + ((f.group || '전체') === '전체' ? ' active' : '') + '" data-fkind="rel-group" data-fval="전체">전체 <small>' + fmt(groupTotal) + '</small></button>' +
+        shownKeys.map(function (g) {
+          return '<button type="button" class="chip featchip' + (f.group === g ? ' active' : '') + '" data-fkind="rel-group" data-fval="' + esc(g) + '">' + esc(g) + ' <small>' + fmt(groupCnt[g] || 0) + '종</small></button>';
+        }).join('') +
+        ((featKeys.length > FEAT_LIMIT)
+          ? '<button type="button" class="chip featmore" data-fkind="rel-featmore">' + (f.featAll ? '접기 ▲' : '＋ 작품 ' + fmt(hiddenN) + '개 더 보기 ▼') + '</button>'
+          : '') +
+      '</div>' +
     '</div>';
     h += '<div id="listArea">' + releaseListHtml() + '</div>';
     return h;
@@ -1236,6 +1318,7 @@
       b.classList.toggle('active', b.getAttribute('data-cur') === S.currency);
     });
     updateRateBadge();
+    syncYearPicker();
   }
   function updateRateBadge() {
     var el = $('rateBadge');
@@ -1411,7 +1494,7 @@
         S.stock = { q: '', cat: '전체', store: '전체', sort: 'default', limit: LIMIT_STOCK };
         S.market = { q: '', cat: '전체', scope: 'mc', sort: 'default', limit: LIMIT_MARKET };
         S.kuji = { q: '', work: '전체', tier: '전체', status: '전체', sort: 'work' };
-        S.rel = { q: '', status: '전체', view: 'date', year: '전체', init: '전체' }; S.relOpen = null; S.lb = null;
+        S.rel = { q: '', status: '전체', view: 'date', year: '전체', group: '전체', init: '전체', featAll: false }; S.relOpen = null; S.lb = null;
         renderShell();
         loadData();
       } else {
@@ -1549,9 +1632,64 @@
     else if (kind === 'rel-status') { S.rel.status = val; }
     else if (kind === 'rel-view') { S.rel.view = val; }
     else if (kind === 'rel-year') { S.rel.year = val; }
+    else if (kind === 'rel-group') { S.rel.group = (val !== '전체' && S.rel.group === val) ? '전체' : val; }
+    else if (kind === 'rel-featmore') { S.rel.featAll = !S.rel.featAll; }
     else if (kind === 'rel-init') { S.rel.init = val; }
     else return;
     renderView();
+  }
+  /* 발매 연도 세로 스크롤 선택기: 마우스 휠 1칸 = 이전/다음 연도, 터치 스크롤은 가운데에 멈춘 연도를 선택 */
+  var relWheelTs = 0;
+  var relScrollTimer = null;
+  function relYearList() {
+    var seen = {}, out = [];
+    (S.releases || []).forEach(function (it) { var y = relYear(it); if (y && !seen[y]) { seen[y] = 1; out.push(y); } });
+    out.sort(); out.reverse();
+    return out;
+  }
+  function stepRelYear(dir) {
+    var ys = relYearList();
+    if (!ys.length) return;
+    var cur = ys.indexOf(S.rel.year);
+    var nx = cur < 0 ? (dir > 0 ? 0 : ys.length - 1) : Math.max(0, Math.min(ys.length - 1, cur + dir));
+    if (ys[nx] === S.rel.year) return;
+    S.rel.year = ys[nx];
+    renderView();
+  }
+  function onDocWheel(e) {
+    if (!e.target || !e.target.closest) return;
+    if (!e.target.closest('.relyears') || S.view !== 'kuji' || S.kujiTab !== 'releases') return;
+    e.preventDefault();
+    if (Math.abs(e.deltaY) < 1) return;
+    var now = Date.now();
+    if (now - relWheelTs < 160) return;
+    relWheelTs = now;
+    stepRelYear(e.deltaY > 0 ? 1 : -1);
+  }
+  function onDocScroll(e) {
+    var box = e.target;
+    if (!box || !box.classList || !box.classList.contains('relyears')) return;
+    if (S.view !== 'kuji' || S.kujiTab !== 'releases') return;
+    clearTimeout(relScrollTimer);
+    relScrollTimer = setTimeout(function () {
+      var btns = Array.prototype.slice.call(box.querySelectorAll('.ryear'));
+      if (!btns.length) return;
+      var mid = box.scrollTop + box.clientHeight / 2;
+      var best = null, bd = 1e9;
+      btns.forEach(function (b) {
+        var c = b.offsetTop + b.offsetHeight / 2, d = Math.abs(c - mid);
+        if (d < bd) { bd = d; best = b; }
+      });
+      var y = best ? best.getAttribute('data-fval') : '';
+      if (y && y !== S.rel.year) { S.rel.year = y; renderView(); }
+    }, 150);
+  }
+  function syncYearPicker() {
+    var box = document.querySelector('.relyears');
+    if (!box) return;
+    var act = box.querySelector('.ryear.active');
+    if (!act) { box.scrollTop = 0; return; }
+    box.scrollTop = Math.max(0, act.offsetTop - (box.clientHeight - act.offsetHeight) / 2);
   }
   function handleAct(el, e) {
     var act = el.getAttribute('data-act');
@@ -1676,6 +1814,8 @@
     document.addEventListener('change', onDocChange);
     document.addEventListener('submit', onDocSubmit);
     document.addEventListener('keydown', onDocKey);
+    document.addEventListener('wheel', onDocWheel, { passive: false });
+    document.addEventListener('scroll', onDocScroll, true);
     boot();
   }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);

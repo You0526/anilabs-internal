@@ -379,6 +379,28 @@ h2,h3,h4{margin:0;font-weight:800}
 .initchip.dim{opacity:.3;filter:saturate(.3)}
 .initchip.dim:hover{opacity:.5}
 .rel-years .chip{min-height:32px}
+/* 발매 연도: 전체 버튼 + 세로 스크롤 선택기(휠·터치) */
+.relyearfilter{align-items:center}
+.relyearrow{display:flex;align-items:center;gap:8px;flex:1;min-width:0;flex-wrap:wrap}
+.relyear-all{min-height:34px;flex:none}
+.relyears{flex:none;width:152px;height:92px;display:flex;flex-direction:column;gap:2px;padding:3px;border:1px solid var(--line2);border-radius:12px;background:rgba(4,10,16,.55);overflow-y:auto;overscroll-behavior:contain;scroll-snap-type:y mandatory;scrollbar-width:thin;-webkit-overflow-scrolling:touch}
+.ryear{flex:none;height:28px;min-height:28px;scroll-snap-align:center;display:flex;align-items:center;justify-content:space-between;gap:8px;padding:0 10px;border:0;border-radius:8px;background:transparent;color:var(--muted);font:inherit;font-size:12.5px;font-weight:800;white-space:nowrap;cursor:pointer;text-align:left}
+.ryear small{font-size:11px;font-weight:700;color:var(--faint)}
+.ryear:hover{background:rgba(255,255,255,.06);color:var(--text)}
+.ryear.active{background:rgba(39,192,173,.18);box-shadow:inset 0 0 0 1px rgba(39,192,173,.5);color:var(--text)}
+.ryear.active small{color:var(--teal-hi)}
+.relyearhint{flex:none;font-size:10px;line-height:1.2;color:var(--faint);text-align:center;letter-spacing:.02em;white-space:nowrap}
+/* 대표 만화·애니 작품 그룹 (인기 작품 바로가기) */
+.relfeat{margin:0 0 12px;padding:11px 12px;border:1px solid rgba(224,122,44,.34);border-radius:15px;background:linear-gradient(180deg,rgba(224,122,44,.10),rgba(224,122,44,.02)),var(--panel);min-width:0}
+.relfeat-head{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap;margin:0 0 8px}
+.relfeat-title{font-size:13px;font-weight:800;color:#ffc98f;letter-spacing:-.01em}
+.relfeat-sub{font-size:11px;color:var(--faint)}
+.relfeat-chips{display:flex;flex-wrap:wrap;gap:6px}
+.relfeat-chips .chip{min-height:32px;font-size:12.5px}
+.relfeat-chips .chip.active{background:rgba(224,122,44,.2);border-color:rgba(224,122,44,.6);color:#ffe0c2}
+.relfeat-chips .chip.active small{color:#ffc98f}
+.relfeat-chips .chip.featmore{background:rgba(255,255,255,.04);border-style:dashed;color:var(--muted);font-weight:700}
+.relfeat-chips .chip.featmore:hover{color:var(--text);border-color:var(--line2)}
 .rwgroup{margin:0 0 16px;min-width:0}
 .rwhead{display:flex;align-items:center;gap:7px;flex-wrap:wrap;margin:0 0 8px;padding:0 2px}
 .rinit{flex:none;min-width:32px;height:28px;padding:0 8px;border-radius:9px;background:linear-gradient(180deg,rgba(39,192,173,.24),rgba(23,143,130,.14));border:1px solid rgba(39,192,173,.4);color:var(--teal-hi);font-size:12.5px;font-weight:800;display:inline-flex;align-items:center;justify-content:center}
@@ -557,6 +579,10 @@ h2,h3,h4{margin:0;font-weight:800}
   .relfilter{flex-direction:column;gap:4px}
   .relflabel{width:auto;padding-top:0}
   .relfilter .chips{width:100%}
+  .relyearrow{width:100%;flex-wrap:nowrap}
+  .relyears{flex:1 1 auto;width:auto;min-width:0;max-width:220px}
+  .relyearhint{display:none}
+  .relfeat{padding:10px 10px}
   .rel-inits{flex-wrap:wrap;overflow-x:visible}
   .rwname{font-size:14px}
   .rgrid{gap:10px}
