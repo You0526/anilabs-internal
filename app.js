@@ -14,8 +14,8 @@
   var ITEM_COLS = 'id,name,category,brand,series,jp_query,gj_stock,sd_stock,gj_price,sd_price,online_price,' +
     'mc_mid,mc_sale_med,mc_sold_med,mc_sale_min,mc_sale_max,mc_sale_n,mc_sold_min,mc_sold_max,mc_sold_n,' +
     'mc_date,mc_note,img_idx,release_date,release_note,kuji_set,kuji_tier';
-  var REL_COLS = 'id,title,ip_ko,category,kind,release_month,release_date,release_label,' +
-    'online_date,online_label,shop_sale,online_sale,is_resale,price_yen,stores,prizes,double_chance,official_url,fetched_at';
+  var REL_COLS = 'id,title,title_ko,work_ko,ip_ko,category,kind,release_month,release_date,release_label,' +
+    'online_date,online_label,shop_sale,online_sale,is_resale,price_yen,stores,cover_url,prizes,double_chance,official_url,fetched_at';
   var PAGE = 1000;
   var CATS = ['전체', '경품피규어', '제일복권', '스케일피규어', '굿즈', '블라인드피규어'];
   var VIEWS = {
@@ -45,7 +45,9 @@
     stock: { q: '', cat: '전체', store: '전체', sort: 'default', limit: LIMIT_STOCK },
     market: { q: '', cat: '전체', scope: 'mc', sort: 'default', limit: LIMIT_MARKET },
     kuji: { q: '', work: '전체', tier: '전체', status: '전체', sort: 'work' },
-    rel: { q: '', status: '전체' }
+    rel: { q: '', status: '전체', view: 'date', year: '전체', init: '전체' },
+    relOpen: null,
+    lb: null
   };
   var appEl = null;
   var toastTimer = null;
@@ -668,35 +670,101 @@
       rk: 'https://search.rakuten.co.jp/search/mall/' + e + '/'
     };
   }
+  function relPrizeQuery(it, p) {
+    var q = (String(it.title || '') + ' ' + String(p.t || '')).replace(/[「」『』]/g, ' ').replace(/\s+/g, ' ').trim();
+    return 'https://jp.mercari.com/search?keyword=' + encodeURIComponent(q);
+  }
+  function relPrizeKo(p) { return p.name_ko || p.n || ''; }
+  function relTierKo(p) { return p.t_ko || p.t || '상'; }
+  function relPrizeImgs(p) {
+    if (p.img_urls && p.img_urls.length) return p.img_urls;
+    return p.img_url ? [p.img_url] : [];
+  }
   function relPrizeText(it) {
     var pz = (it.prizes && it.prizes.length) ? it.prizes : [];
-    return pz.map(function (p) { return (p.t || '') + ' ' + (p.n || ''); }).join(' ');
+    return pz.map(function (p) { return (p.t || '') + ' ' + (p.t_ko || '') + ' ' + (p.n || '') + ' ' + (p.name_ko || ''); }).join(' ');
+  }
+  var REL_INITIALS = ['ㄱ', 'ㄴ', 'ㄷ', 'ㄹ', 'ㅁ', 'ㅂ', 'ㅅ', 'ㅇ', 'ㅈ', 'ㅊ', 'ㅋ', 'ㅌ', 'ㅍ', 'ㅎ', 'A-Z', '0-9'];
+  var REL_CHO = 'ㄱㄲㄴㄷㄸㄹㅁㅂㅃㅅㅆㅇㅈㅉㅊㅋㅌㅍㅎ';
+  function relWork(it) { return String(it.work_ko || it.ip_ko || (it.title_ko || it.title) || '').trim(); }
+  function relInitial(str) {
+    var s = String(str || '').trim();
+    if (!s) return '';
+    var ch = s.charAt(0), c = ch.charCodeAt(0);
+    if (c >= 0xAC00 && c <= 0xD7A3) {
+      var cho = REL_CHO.charAt(Math.floor((c - 0xAC00) / 588));
+      var map = { 'ㄲ': 'ㄱ', 'ㄸ': 'ㄷ', 'ㅃ': 'ㅂ', 'ㅆ': 'ㅅ', 'ㅉ': 'ㅈ' };
+      return map[cho] || cho;
+    }
+    if (/[A-Za-z]/.test(ch)) return 'A-Z';
+    if (/[0-9]/.test(ch)) return '0-9';
+    return '';
+  }
+  function relInitRank(v) { var i = REL_INITIALS.indexOf(v); return i < 0 ? 99 : i; }
+  function relYear(it) {
+    var d = String(it.release_date || it.online_date || it.release_month || '');
+    return /^\d{4}/.test(d) ? d.slice(0, 4) : '';
+  }
+  function relMonth(it) {
+    var d = String(it.release_date || it.online_date || it.release_month || '');
+    var m = d.match(/^(\d{4})-(\d{2})/);
+    return m ? (m[1] + '-' + m[2]) : '0000-00';
   }
   function relMatch(it, ts) {
     if (!ts.length) return true;
-    var h = (it.id + ' ' + it.title + ' ' + (it.ip_ko || '') + ' ' + (it.category || '') + ' ' +
+    var h = (it.id + ' ' + it.title + ' ' + (it.title_ko || '') + ' ' + (it.work_ko || '') + ' ' + (it.ip_ko || '') + ' ' + (it.category || '') + ' ' +
       (it.stores || '') + ' ' + (it.release_label || '') + ' ' + relPrizeText(it)).toLowerCase();
     for (var i = 0; i < ts.length; i++) { if (h.indexOf(ts[i]) < 0) return false; }
     return true;
   }
-  function releasesFiltered() {
+  function relBaseFiltered(skipInit) {
     var f = S.rel, ts = terms(f.q);
-    var out = (S.releases || []).filter(function (it) {
+    return (S.releases || []).filter(function (it) {
       if (f.status === '발매 예정' && relState(it) !== 'upcoming') return false;
       if (f.status === '최근 발매' && relState(it) !== 'recent') return false;
+      if (f.year && f.year !== '전체' && relYear(it) !== f.year) return false;
+      if (!skipInit && f.init && f.init !== '전체' && relInitial(relWork(it)) !== f.init) return false;
       return relMatch(it, ts);
     });
-    out.sort(function (a, b) {
-      var x = a.release_date || (String(a.release_month || '') + '-99');
-      var y = b.release_date || (String(b.release_month || '') + '-99');
-      if (x !== y) return x < y ? -1 : 1;
-      return String(a.id) < String(b.id) ? -1 : 1;
-    });
+  }
+  function releasesFiltered() {
+    var f = S.rel;
+    var out = relBaseFiltered(false);
+    if (f.view === 'work') {
+      out.sort(function (a, b) {
+        var ia = relInitRank(relInitial(relWork(a))), ib = relInitRank(relInitial(relWork(b)));
+        if (ia !== ib) return ia - ib;
+        var c = relWork(a).localeCompare(relWork(b), 'ko');
+        if (c !== 0) return c;
+        var c2 = String(a.title_ko || a.title).localeCompare(String(b.title_ko || b.title), 'ko');
+        if (c2 !== 0) return c2;
+        return String(a.id) < String(b.id) ? -1 : 1;
+      });
+    } else {
+      out.sort(function (a, b) {
+        var x = a.release_date || (String(a.release_month || '') + '-99');
+        var y = b.release_date || (String(b.release_month || '') + '-99');
+        if (x !== y) return x < y ? -1 : 1;
+        return String(a.id) < String(b.id) ? -1 : 1;
+      });
+    }
     return out;
   }
-  function releaseCard(it) {
-    var u = relUrls(it);
-    var pz = (it.prizes && it.prizes.length) ? it.prizes : [];
+  function relImgHtml(url, cls, alt) {
+    return '<img class="relimg ' + (cls || '') + '" src="' + esc(url) + '" alt="' + esc(alt || '') + '" loading="lazy" decoding="async" referrerpolicy="no-referrer">';
+  }
+  function phImgSvg() {
+    return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="M21 15l-5-5L5 21"/></svg>';
+  }
+  function relCoverHtml(it) {
+    return '<div class="rcov' + (it.cover_url ? '' : ' imgfail') + '">' +
+      (it.cover_url ? relImgHtml(it.cover_url, 'rcov-img', it.title_ko || it.title) : '') +
+      '<span class="rcov-ph" aria-hidden="true">' + phImgSvg() + '<em>대표 이미지 준비 중</em></span>' +
+      '<div class="rcov-badges">' + relBadges(it) + '</div>' +
+      '<span class="rip rcov-ip">' + esc(relWork(it) || it.category || '') + '</span>' +
+    '</div>';
+  }
+  function relDateRows(it) {
     var dateRow = '';
     if (it.release_date) dateRow += '<span class="rd"><small>점포 발매</small><b>' + dateWithDay(it.release_date) + '</b></span>';
     else if (it.release_label) dateRow += '<span class="rd"><small>점포 발매</small><b>' + esc(it.release_label) + '</b></span>';
@@ -706,34 +774,97 @@
       if (it.online_date) dateRow += '<span class="rd"><small>온라인 판매</small><b>' + dateWithDay(it.online_date) + '</b></span>';
       else if (it.online_label) dateRow += '<span class="rd"><small>온라인 판매</small><b>' + esc(it.online_label) + '</b></span>';
     }
-    var pzHtml;
-    if (!pz.length) {
-      pzHtml = '<div class="pznone">상 구성 미공개 · 공식 페이지에서 추후 공개</div>';
+    return dateRow;
+  }
+  function releaseCard(it) {
+    var u = relUrls(it);
+    var pz = (it.prizes && it.prizes.length) ? it.prizes : [];
+    var thumbs;
+    if (pz.length) {
+      var picks = [];
+      for (var i = 0; i < pz.length && picks.length < 4; i++) { if (pz[i].img_url) picks.push(pz[i]); }
+      thumbs = '<div class="rpzbar">' +
+        '<div class="rpzthumbs">' + picks.map(function (p) {
+          return '<span class="pzthumb' + (p.img_url ? '' : ' imgfail') + '">' +
+            (p.img_url ? relImgHtml(p.img_url, '', relPrizeKo(p)) : '') +
+            '<span class="pzt">' + esc(relTierKo(p)) + '</span></span>';
+        }).join('') +
+        (pz.length > picks.length ? '<span class="pzmore">+' + fmt(pz.length - picks.length) + '</span>' : '') +
+        '</div>' +
+        '<button type="button" class="pzopen" data-act="rel-open" data-relid="' + esc(it.id) + '">상 구성 ' + fmt(pz.length) + '종 보기 →</button>' +
+      '</div>';
     } else {
-      pzHtml = '<div class="pzwrap">' + pz.map(function (p) {
-        return '<span class="pz" title="' + esc((p.t || '') + ' ' + (p.n || '')) + '"><b>' + esc(p.t || '상') + '</b><span>' + esc(p.n || '') + '</span></span>';
-      }).join('') + '</div>';
+      thumbs = '<div class="rpzbar rpzempty">' +
+        '<span class="pznone">아직 공식 페이지에 상품 이미지/구성이 공개되지 않았습니다</span>' +
+        '<button type="button" class="pzopen" data-act="rel-open" data-relid="' + esc(it.id) + '">상세 보기 →</button>' +
+      '</div>';
     }
-    return '<article class="rcard">' +
-      '<div class="rtop"><div class="rbadges">' + relBadges(it) + '</div>' +
-        '<span class="rip">' + esc(it.ip_ko || it.category || '') + '</span></div>' +
-      '<h3 class="rtitle">' + esc(it.title) + '</h3>' +
-      '<div class="rdates">' + dateRow + '</div>' +
-      '<div class="rprice-row"><div class="rprice"><small>1회 정가</small><b>' + yenPrice(it.price_yen) + '</b></div>' +
-        '<div class="rpc"><small>상 구성</small><b>' + (pz.length ? fmt(pz.length) + '종' : '미공개') + '</b>' +
-          (it.double_chance ? '<em>더블찬스</em>' : '') + '</div></div>' +
-      pzHtml +
-      '<div class="rlinks"><a class="go off" href="' + esc(it.official_url) + '" target="_blank" rel="noopener noreferrer">1kuji.com 공식 페이지</a>' +
-        '<div class="acts">' + platformLinks(u) + '</div></div>' +
+    return '<article class="rcard" data-relid="' + esc(it.id) + '">' +
+      relCoverHtml(it) +
+      '<div class="rbody">' +
+        '<h3 class="rtitle">' + esc(it.title_ko || it.title) + '</h3>' +
+        '<div class="rtitle-ja">' + esc(it.title) + '</div>' +
+        '<div class="rdates">' + relDateRows(it) + '</div>' +
+        '<div class="rprice-row"><div class="rprice"><small>1회 정가</small><b>' + yenPrice(it.price_yen) + '</b></div>' +
+          '<div class="rpc"><small>경품</small><b>' + (pz.length ? fmt(pz.length) + '종' : '미공개') + '</b>' +
+            (it.double_chance ? '<em>더블찬스</em>' : '') + '</div></div>' +
+        thumbs +
+        '<div class="rlinks"><a class="go off" href="' + esc(it.official_url) + '" target="_blank" rel="noopener noreferrer">1kuji.com 공식 페이지</a>' +
+          '<div class="acts">' + platformLinks(u) + '</div></div>' +
+      '</div>' +
     '</article>';
   }
   function releaseListHtml() {
     var list = releasesFiltered();
-    var h = '<div class="result-line"><span><b>' + fmt(list.length) + '</b>종 표시 <span style="color:var(--faint)">· 공식 1kuji.com 발매·예정 라인업</span></span><span>D-day · 정가 · 상 구성 요약</span></div>';
+    var f = S.rel;
+    var mode = f.view === 'work' ? '작품·자음순' : '발매일순';
+    var bits = [mode];
+    if (f.init !== '전체') bits.push('초성 ' + f.init);
+    if (f.year !== '전체') bits.push(f.year + '년');
+    bits.push('공식 1kuji.com');
+    var h = '<div class="result-line"><span><b>' + fmt(list.length) + '</b>종 표시 <span style="color:var(--faint)">· ' + esc(bits.join(' · ')) + '</span></span><span>카드를 누르면 상별 상품 이미지 · 일본 4곳 링크는 바로 열림</span></div>';
     if (!list.length) {
-      return h + '<div class="state-box"><b>조건에 맞는 라인업이 없습니다</b><span>검색어나 필터를 바꿔 보세요.</span></div>';
+      return h + '<div class="state-box"><b>조건에 맞는 라인업이 없습니다</b><span>검색어나 필터(연도 · 초성 · 상태)를 바꿔 보세요.</span></div>';
     }
-    h += '<div class="rgrid">' + list.map(releaseCard).join('') + '</div>';
+    if (f.view === 'work') {
+      var groups = [], gmap = {};
+      list.forEach(function (it) {
+        var w = relWork(it) || '기타';
+        if (!gmap[w]) { gmap[w] = { work: w, init: relInitial(w), items: [] }; groups.push(gmap[w]); }
+        gmap[w].items.push(it);
+      });
+      h += groups.map(function (g) {
+        return '<section class="rwgroup">' +
+          '<div class="rwhead"><span class="rinit">' + esc(g.init || '·') + '</span>' +
+            '<h3 class="rwname">' + esc(g.work) + '</h3>' +
+            '<span class="rwcount">' + fmt(g.items.length) + '종</span>' +
+            (g.items.length > 1 ? '<span class="rwmulti">같은 작품 묶음</span>' : '') +
+          '</div>' +
+          '<div class="rgrid">' + g.items.map(releaseCard).join('') + '</div>' +
+        '</section>';
+      }).join('');
+      return h;
+    }
+    var months = [], mmap = {};
+    list.forEach(function (it) {
+      var m = relMonth(it);
+      if (!mmap[m]) { mmap[m] = { key: m, items: [] }; months.push(mmap[m]); }
+      mmap[m].items.push(it);
+    });
+    h += months.map(function (g) {
+      var ok = /^\d{4}-\d{2}$/.test(g.key);
+      var y = g.key.slice(0, 4), mo = g.key.slice(5, 7);
+      var lbl = ok ? (y + '년 ' + Number(mo) + '월') : '발매월 미정';
+      var upcoming = g.items.every(function (x) { return relState(x) === 'upcoming'; });
+      return '<section class="rwgroup rmonth">' +
+        '<div class="rwhead"><span class="rinit">' + esc(ok ? (Number(mo) + '월') : '미정') + '</span>' +
+          '<h3 class="rwname">' + esc(lbl) + '</h3>' +
+          '<span class="rwcount">' + fmt(g.items.length) + '종</span>' +
+          '<span class="rwmulti">' + (upcoming ? '발매 예정' : '발매') + '</span>' +
+        '</div>' +
+        '<div class="rgrid">' + g.items.map(releaseCard).join('') + '</div>' +
+      '</section>';
+    }).join('');
     return h;
   }
   function kujiSubtabsHtml() {
@@ -747,36 +878,204 @@
   }
   function releasesViewHtml() {
     var f = S.rel, all = S.releases || [];
-    var up = 0, rec = 0, fetched = '', pzN = 0;
+    var up = 0, rec = 0, fetched = '', pzN = 0, pzTotal = 0, imgN = 0;
+    var yearCnt = {}, initCnt = {};
     all.forEach(function (it) {
       if (relState(it) === 'upcoming') up++; else rec++;
       if (it.fetched_at && String(it.fetched_at) > fetched) fetched = String(it.fetched_at);
-      if (it.prizes && it.prizes.length) pzN++;
+      if (it.prizes && it.prizes.length) {
+        pzN++;
+        pzTotal += it.prizes.length;
+        it.prizes.forEach(function (p) { if (p.img_url) imgN++; });
+      }
+      var y = relYear(it); if (y) yearCnt[y] = (yearCnt[y] || 0) + 1;
     });
+    // 초성 개수는 현재 상태·연도·검색 필터가 적용된 목록 기준(초성 필터 제외)
+    relBaseFiltered(true).forEach(function (it) {
+      var ini = relInitial(relWork(it)); if (ini) initCnt[ini] = (initCnt[ini] || 0) + 1;
+    });
+    var initTotal = 0;
+    REL_INITIALS.forEach(function (x) { initTotal += (initCnt[x] || 0); });
+    var years = ['전체'].concat(Object.keys(yearCnt).sort().reverse());
+
     var h = kujiSubtabsHtml();
     h += '<div class="vhead"><div><h1>🎟️ 제일복권 발매·예정 라인업</h1>' +
-      '<div class="vhead-sub">일본 공식 1kuji.com의 최근 발매·발매 예정 라인업을 D-day·정가·상 구성과 함께 봅니다.</div>' +
+      '<div class="vhead-sub">일본 공식 1kuji.com의 최근 발매·발매 예정 라인업을 대표 이미지·한글 번역·상별 상품 이미지와 함께, 작품별·자음순으로도 정리해 봅니다.</div>' +
       '<div class="meta-line">공식 1kuji.com 발매 메타데이터 ' + fmt(all.length) + '종' + (fetched ? ' · 수집 ' + esc(dotDate(fetched)) : '') + ' · 환율 1¥ = ' + rate() + '원</div></div></div>';
     h += '<div class="stat-row">' +
       stat('라인업 전체', fmt(all.length) + '종', 'orange') +
       stat('발매 예정', fmt(up) + '종', 'teal') +
       stat('최근 발매', fmt(rec) + '종', 'blue') +
-      stat('상 구성 공개', fmt(pzN) + '종', '') +
+      stat('상 구성 공개', fmt(pzN) + '종 · ' + fmt(pzTotal) + '상', '') +
     '</div>';
     if (S.releasesMissing || !all.length) {
       h += '<div class="notice-banner"><b>발매·예정 라인업 데이터가 아직 DB에 없습니다</b>' +
         '<span>Supabase SQL Editor에서 <code>supabase/kuji_releases.sql</code> 파일 전체를 한 번 실행하면 공식 1kuji.com 라인업이 여기에 표시됩니다. 보유·시세 아카이브는 그대로 사용할 수 있습니다.</span></div>';
       return h;
     }
-    h += '<div class="toolbar">' +
-      '<div class="search-box">' + searchSvg() + '<input type="search" data-search="rel" value="' + esc(f.q) + '" placeholder="작품 · 상품명 · 상 이름 검색 (한국어/일본어)" autocomplete="off" aria-label="발매 라인업 검색"></div>' +
-    '</div>';
     var sts = ['전체', '발매 예정', '최근 발매'];
-    h += '<div class="toolbar"><div class="seg" role="group" aria-label="발매 상태 필터">' + sts.map(function (s) {
-      return '<button type="button" class="' + (f.status === s ? 'active' : '') + '" data-fkind="rel-status" data-fval="' + esc(s) + '">' + esc(s) + '</button>';
-    }).join('') + '</div></div>';
+    h += '<div class="relhead">' +
+      '<div class="search-box rel-search">' + searchSvg() + '<input type="search" data-search="rel" value="' + esc(f.q) + '" placeholder="작품 · 시리즈 · 상품명 검색 (한국어/일본어)" autocomplete="off" aria-label="발매 라인업 검색"></div>' +
+      '<div class="relctl">' +
+        '<div class="seg rel-viewseg" role="group" aria-label="보기 방식">' +
+          '<button type="button" class="' + (f.view === 'date' ? 'active' : '') + '" data-fkind="rel-view" data-fval="date">📅 발매일순</button>' +
+          '<button type="button" class="' + (f.view === 'work' ? 'active' : '') + '" data-fkind="rel-view" data-fval="work">🔤 작품·자음순</button>' +
+        '</div>' +
+        '<div class="seg rel-statusseg" role="group" aria-label="발매 상태 필터">' + sts.map(function (s) {
+          return '<button type="button" class="' + (f.status === s ? 'active' : '') + '" data-fkind="rel-status" data-fval="' + esc(s) + '">' + esc(s) + '</button>';
+        }).join('') + '</div>' +
+      '</div>' +
+      '<div class="relfilter"><span class="relflabel">발매 연도</span><div class="chips rel-years">' + years.map(function (y) {
+        var cnt = y === '전체' ? all.length : (yearCnt[y] || 0);
+        return '<button type="button" class="chip' + (f.year === y ? ' active' : '') + '" data-fkind="rel-year" data-fval="' + esc(y) + '">' + (y === '전체' ? '전체' : esc(y) + '년') + ' <small>' + fmt(cnt) + '</small></button>';
+      }).join('') + '</div></div>' +
+      '<div class="relfilter"><span class="relflabel">작품 초성</span><div class="chips rel-inits">' +
+        '<button type="button" class="chip initchip' + (f.init === '전체' ? ' active' : '') + '" data-fkind="rel-init" data-fval="전체">전체</button>' +
+        REL_INITIALS.map(function (ini) {
+          var n = initCnt[ini] || 0;
+          return '<button type="button" class="chip initchip' + (f.init === ini ? ' active' : '') + (n ? '' : ' dim') + '" data-fkind="rel-init" data-fval="' + esc(ini) + '">' + esc(ini) + (n ? ' <small>' + fmt(n) + '</small>' : '') + '</button>';
+        }).join('') +
+      '</div></div>' +
+    '</div>';
     h += '<div id="listArea">' + releaseListHtml() + '</div>';
     return h;
+  }
+
+  /* ------ release prize modal + lightbox ------ */
+  function findRelease(id) {
+    for (var i = 0; i < (S.releases || []).length; i++) if (S.releases[i].id === id) return S.releases[i];
+    return null;
+  }
+  function relPrizeCardHtml(it, p, idx) {
+    var imgs = relPrizeImgs(p);
+    var hasImg = !!p.img_url;
+    var imgEl = hasImg
+      ? '<button type="button" class="pzimg" data-act="rel-lightbox" data-pi="' + idx + '" data-ii="0" aria-label="' + esc(relPrizeKo(p)) + ' 이미지 크게 보기">' +
+          relImgHtml(p.img_url, 'pz-img', relPrizeKo(p)) +
+          '<span class="pz-zoom">⤢ 크게 보기</span></button>'
+      : '<span class="pzimg pz-ph" aria-hidden="true">' + phImgSvg() + '</span>';
+    return '<article class="pzcard' + (hasImg ? '' : ' imgfail') + '">' +
+      '<div class="pzimgwrap">' + imgEl +
+        '<span class="pz-tier">' + esc(relTierKo(p)) + '</span>' +
+        (imgs.length > 1 ? '<span class="pz-multi">사진 ' + imgs.length + '장</span>' : '') +
+      '</div>' +
+      '<div class="pzbody">' +
+        '<div class="pzname-ko">' + esc(relPrizeKo(p)) + '</div>' +
+        '<div class="pzname-ja">' + esc(p.n || '') + '</div>' +
+        '<a class="go mc pz-go" href="' + esc(relPrizeQuery(it, p)) + '" target="_blank" rel="noopener noreferrer">메루카리 검색</a>' +
+      '</div>' +
+    '</article>';
+  }
+  function relModalHtml(it) {
+    var pz = (it.prizes && it.prizes.length) ? it.prizes : [];
+    var u = relUrls(it);
+    var lastT = pz.length ? relTierKo(pz[pz.length - 1]) : '';
+    var partial = pz.length > 0 && lastT.indexOf('라스트') !== 0;
+    var body;
+    if (pz.length) {
+      body = '<div class="pzgrid">' + pz.map(function (p, i) { return relPrizeCardHtml(it, p, i); }).join('') + '</div>' +
+        (partial ? '<div class="rm-note">※ 공식 페이지에 현재 공개된 상만 표시합니다. 나머지 상은 추후 공개됩니다.</div>' : '');
+    } else {
+      body = '<div class="rm-none"><b>아직 공식 페이지에 상품 이미지/구성이 공개되지 않았습니다</b>' +
+        '<span>1kuji.com 공식 페이지에서 추후 공개됩니다. 아래 공식 페이지에서 확인해 보세요.</span>' +
+        '<a class="go off" href="' + esc(it.official_url) + '" target="_blank" rel="noopener noreferrer">1kuji.com 공식 페이지 열기</a></div>';
+    }
+    return '<div class="rm-backdrop" data-act="rel-close-bg">' +
+      '<section class="rmodal" role="dialog" aria-modal="true" aria-label="' + esc((it.title_ko || it.title) + ' 상 구성') + '">' +
+        '<div class="rm-head">' +
+          '<div class="rm-cover' + (it.cover_url ? '' : ' imgfail') + '">' +
+            (it.cover_url ? relImgHtml(it.cover_url, 'rm-cover-img', it.title_ko || it.title) : '<span class="rcov-ph" aria-hidden="true">' + phImgSvg() + '</span>') +
+          '</div>' +
+          '<div class="rm-titlebox">' +
+            '<div class="rbadges">' + relBadges(it) + '<span class="rip">' + esc(it.ip_ko || it.category || '') + '</span></div>' +
+            '<h2 class="rm-title">' + esc(it.title_ko || it.title) + '</h2>' +
+            '<div class="rm-title-ja">' + esc(it.title) + '</div>' +
+            '<div class="rm-meta"><span class="rm-price">1회 정가 <b>' + yenPrice(it.price_yen) + '</b></span>' +
+              '<span>상 구성 <b>' + (pz.length ? fmt(pz.length) + '종' : '미공개') + '</b></span>' +
+              (it.double_chance ? '<em class="rm-dc">더블찬스</em>' : '') + '</div>' +
+            '<div class="rdates">' + relDateRows(it) + '</div>' +
+          '</div>' +
+          '<button type="button" class="sheet-close rm-close" data-act="rel-close" aria-label="닫기">✕</button>' +
+        '</div>' +
+        '<div class="rm-links"><a class="go off" href="' + esc(it.official_url) + '" target="_blank" rel="noopener noreferrer">1kuji.com 공식 페이지</a>' +
+          '<div class="acts">' + platformLinks(u) + '</div></div>' +
+        '<div class="rm-body">' + body + '</div>' +
+      '</section>' +
+    '</div>';
+  }
+  function relLightboxHtml() {
+    var lb = S.lb;
+    if (!lb || !S.relOpen) return '';
+    var it = findRelease(S.relOpen);
+    if (!it) return '';
+    var p = (it.prizes || [])[lb.pi];
+    if (!p) return '';
+    var imgs = relPrizeImgs(p);
+    if (!imgs.length) return '';
+    var ii = Math.max(0, Math.min(imgs.length - 1, lb.ii));
+    var cap = relTierKo(p) + ' · ' + relPrizeKo(p);
+    return '<div class="lb-backdrop" data-act="rel-lb-close-bg">' +
+      '<div class="lb" role="dialog" aria-modal="true" aria-label="상품 이미지 확대">' +
+        '<button type="button" class="sheet-close lb-close" data-act="rel-lb-close" aria-label="닫기">✕</button>' +
+        (imgs.length > 1 ? '<button type="button" class="lb-nav lb-prev" data-act="rel-lb-step" data-d="-1" aria-label="이전 사진">‹</button>' : '') +
+        '<img class="lb-img" src="' + esc(imgs[ii]) + '" alt="' + esc(relPrizeKo(p)) + '" referrerpolicy="no-referrer">' +
+        (imgs.length > 1 ? '<button type="button" class="lb-nav lb-next" data-act="rel-lb-step" data-d="1" aria-label="다음 사진">›</button>' : '') +
+        '<div class="lb-cap"><b>' + esc(cap) + '</b><span>' + esc(p.n || '') + (imgs.length > 1 ? ' · ' + (ii + 1) + ' / ' + imgs.length : '') + '</span></div>' +
+      '</div>' +
+    '</div>';
+  }
+  function renderRelModal() {
+    var root = $('relModalRoot');
+    if (root) {
+      var it = S.relOpen ? findRelease(S.relOpen) : null;
+      root.innerHTML = it ? relModalHtml(it) : '';
+    }
+    if (S.relOpen || S.sheetId) document.body.style.overflow = 'hidden';
+    else if (!S.lb) document.body.style.overflow = '';
+  }
+  function renderLightbox() {
+    var root = $('lightboxRoot');
+    if (root) root.innerHTML = S.lb ? relLightboxHtml() : '';
+    if (S.lb || S.relOpen || S.sheetId) document.body.style.overflow = 'hidden';
+    else document.body.style.overflow = '';
+  }
+  function openRelModal(id) {
+    if (!findRelease(id)) return;
+    S.relOpen = id;
+    S.lb = null;
+    renderRelModal();
+    renderLightbox();
+    var root = $('relModalRoot');
+    var box = root ? root.querySelector('.rmodal') : null;
+    if (box && box.scrollTo) { try { box.scrollTop = 0; } catch (e) {} }
+  }
+  function closeRelModal() {
+    S.relOpen = null;
+    S.lb = null;
+    renderRelModal();
+    renderLightbox();
+  }
+  function closeLightbox() {
+    S.lb = null;
+    renderLightbox();
+  }
+  function stepLightbox(d) {
+    var lb = S.lb;
+    if (!lb || !S.relOpen) return;
+    var it = findRelease(S.relOpen);
+    if (!it) return;
+    var p = (it.prizes || [])[lb.pi];
+    if (!p) return;
+    var imgs = relPrizeImgs(p);
+    if (!imgs.length) return;
+    lb.ii = (lb.ii + d + imgs.length) % imgs.length;
+    renderLightbox();
+  }
+  function onImgError(e) {
+    var t = e.target;
+    if (!t || t.tagName !== 'IMG') return;
+    var box = t.closest ? t.closest('.rcov, .rm-cover, .pzimgwrap, .pzthumb') : null;
+    if (box) box.classList.add('imgfail');
   }
 
   /* ------------------------------------------------------------------ views */
@@ -1112,7 +1411,7 @@
         S.stock = { q: '', cat: '전체', store: '전체', sort: 'default', limit: LIMIT_STOCK };
         S.market = { q: '', cat: '전체', scope: 'mc', sort: 'default', limit: LIMIT_MARKET };
         S.kuji = { q: '', work: '전체', tier: '전체', status: '전체', sort: 'work' };
-        S.rel = { q: '', status: '전체' };
+        S.rel = { q: '', status: '전체', view: 'date', year: '전체', init: '전체' }; S.relOpen = null; S.lb = null;
         renderShell();
         loadData();
       } else {
@@ -1188,6 +1487,8 @@
           tabItem('kuji', '🎟️', '제일복권') +
         '</nav>' +
         '<div id="sheetRoot"></div>' +
+        '<div id="relModalRoot"></div>' +
+        '<div id="lightboxRoot"></div>' +
         '<div id="toast" class="toast" role="status" aria-live="polite"></div>' +
       '</div>';
     updateRateBadge();
@@ -1225,6 +1526,7 @@
   function setView(v) {
     if (!S.session || !VIEWS[v] || S.view === v) return;
     S.view = v;
+    closeRelModal();
     closeSheet();
     renderView();
     try { window.scrollTo(0, 0); } catch (e) {}
@@ -1243,8 +1545,11 @@
     else if (kind === 'market-scope') { S.market.scope = val; S.market.limit = LIMIT_MARKET; }
     else if (kind === 'kuji-work') { S.kuji.work = val; }
     else if (kind === 'kuji-status') { S.kuji.status = val; }
-    else if (kind === 'kuji-tab') { S.kujiTab = val; closeSheet(); }
+    else if (kind === 'kuji-tab') { S.kujiTab = val; closeRelModal(); closeSheet(); }
     else if (kind === 'rel-status') { S.rel.status = val; }
+    else if (kind === 'rel-view') { S.rel.view = val; }
+    else if (kind === 'rel-year') { S.rel.year = val; }
+    else if (kind === 'rel-init') { S.rel.init = val; }
     else return;
     renderView();
   }
@@ -1256,6 +1561,13 @@
     if (act === 'more-market') { S.market.limit += LIMIT_MARKET; renderList(); return; }
     if (act === 'close-sheet') { closeSheet(); return; }
     if (act === 'sheet-bg') { if (e.target === el) closeSheet(); return; }
+    if (act === 'rel-open') { var rid = el.getAttribute('data-relid'); if (!rid && el.closest) { var rc = el.closest('[data-relid]'); rid = rc ? rc.getAttribute('data-relid') : ''; } if (rid) openRelModal(rid); return; }
+    if (act === 'rel-close') { closeRelModal(); return; }
+    if (act === 'rel-close-bg') { if (e.target === el) closeRelModal(); return; }
+    if (act === 'rel-lightbox') { if (!S.relOpen) return; S.lb = { relId: S.relOpen, pi: Number(el.getAttribute('data-pi')) || 0, ii: Number(el.getAttribute('data-ii')) || 0 }; renderLightbox(); return; }
+    if (act === 'rel-lb-close') { closeLightbox(); return; }
+    if (act === 'rel-lb-close-bg') { if (e.target === el) closeLightbox(); return; }
+    if (act === 'rel-lb-step') { stepLightbox(Number(el.getAttribute('data-d')) || 0); return; }
   }
 
   function onDocClick(e) {
@@ -1271,6 +1583,8 @@
     if (act) { handleAct(act, e); return; }
     var a = t.closest('a');
     if (a) return;
+    var rcard = t.closest('.rcard[data-relid]');
+    if (rcard) { openRelModal(rcard.getAttribute('data-relid')); return; }
     var f = t.closest('[data-fkind]');
     if (f) { setFilter(f.getAttribute('data-fkind'), f.getAttribute('data-fval')); return; }
     var idEl = t.closest('[data-id]');
@@ -1301,7 +1615,30 @@
     if (e.target && e.target.id === 'loginForm') { e.preventDefault(); doLogin(); }
   }
   function onDocKey(e) {
-    if (e.key === 'Escape') closeSheet();
+    if (e.key === 'Escape') {
+      if (S.lb) { closeLightbox(); return; }
+      if (S.relOpen) { closeRelModal(); return; }
+      closeSheet();
+      return;
+    }
+    if (S.lb && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
+      stepLightbox(e.key === 'ArrowLeft' ? -1 : 1);
+      return;
+    }
+    if (S.relOpen && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
+      var pi = -1;
+      if (S.lb) pi = S.lb.pi;
+      var it = findRelease(S.relOpen);
+      if (it && pi >= -1) {
+        var pz = it.prizes || [];
+        if (pz.length) {
+          var cur = pi < 0 ? 0 : pi;
+          var nx = Math.max(0, Math.min(pz.length - 1, cur + (e.key === 'ArrowLeft' ? -1 : 1)));
+          S.lb = { relId: S.relOpen, pi: nx, ii: 0 };
+          renderLightbox();
+        }
+      }
+    }
   }
 
   /* ------------------------------------------------------------------ boot */
@@ -1334,6 +1671,7 @@
 
   function init() {
     document.addEventListener('click', onDocClick);
+    document.addEventListener('error', onImgError, true);
     document.addEventListener('input', onDocInput);
     document.addEventListener('change', onDocChange);
     document.addEventListener('submit', onDocSubmit);
@@ -1352,7 +1690,8 @@
         items: S.items.length, meta: S.meta, sheetId: S.sheetId, rate: rate(),
         stockCount: null, marketCount: null, kujiCount: null,
         kujiTab: S.kujiTab, releases: (S.releases || []).length, releasesMissing: !!S.releasesMissing,
-        releasesCount: null,
+        releasesCount: null, relOpen: S.relOpen || null,
+        lb: S.lb ? { relId: S.lb.relId, pi: S.lb.pi, ii: S.lb.ii } : null,
         filters: { stock: S.stock, market: S.market, kuji: S.kuji, rel: S.rel }
       };
       if (S.loaded) {
