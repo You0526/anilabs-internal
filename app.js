@@ -487,8 +487,24 @@
  function searchSvg() {
   return '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>';
  }
+ /* JP simple search */
+ var JP_N=/^(\u30d5\u30a3\u30ae\u30e5\u30a2|\u30a2\u30cb\u30e1|\u30d7\u30ec\u30df\u30a2\u30e0|\u3061\u3087\u3053\u3063\u3068|新品|未開封|劇場版|映画|実写|完全版|再販|masterlise|mini|online|約?\d+(\.\d+)?(cm|種|個|本|枚)?|\d+\/\d+|\u30e9\u30b9\u30c8.*賞|[A-Z]賞|[A-Z]-\d+賞|(?!pop$|up$)[a-z]{1,3}|.*\u304f\u3058|.*ver(sion)?\.?|vol\.?\d*)$/i;
+ var JP_T=/^[^\w\u3040-\u30ff\u4e00-\u9fff]+|[^\w\u3040-\u30ff\u4e00-\u9fff]+$/g;
+ var JP_P=/^(?:[^\s]{0,24}?\u304f\u3058|一番[^\s]{0,5}|\u3068\u308b\u30d1\u30ab[!！]?)\s*/i;
+ var JP_X=/[\s－―–—～〜~]+/;
+ var JP_S=/[～〜~]\s*([^～〜~]{2,24}?)\s*(?:[～〜~]|$)|(?:^|\s)[-－―–—\u30fc]\s*([^-－―–—\u30fc]{2,24}?)\s*[-－―–—\u30fc](?=\s|$)/;
+ var JP_C=/[\u3040-\u30ff\u4e00-\u9fff]/;
+ function jpL(t){return !JP_C.test(t)&&/[A-Za-z]/.test(t);}
+ function jpCl(q){return String(q||'').replace(/【([^】]*)】/g,(m,c)=>/[\d販売予約再]/.test(c)?' ':' '+c+' ').replace(/[「」『』〈〉＜＞;；：]/g,' ').replace(/\s+/g,' ').trim();}
+ function jpTk(s){return String(s).split(JP_X).map(x=>x.replace(JP_T,'')).filter(Boolean);}
+ function jpSub(s){var m=s.match(JP_S);if(!m)return'';var t=(m[1]||m[2]||'').replace(JP_T,'');return t.length>=2&&t.length<=14&&!JP_N.test(t)?t:'';}
+ function jpCh(n){var k=jpTk(jpCl(n)).filter(x=>!JP_N.test(x)),j=k.filter(x=>JP_C.test(x)),p=j.filter(x=>x.length>1&&x.length<=6)[0]||j[0]||k[0]||'',a;if(!p)return'';p=p.replace(/\u30d5\u30a3\u30ae\u30e5\u30a2$|\u8cde$/,'');a=p.split(/[&＆]/);if(a[1]&&a[0].length>=2)p=a[0];return /^[\u4e00-\u9fff]{4}$/.test(p)?p.slice(0,2):p;}
+ function jpSim(q,n,t){q=jpCl(q);var s=jpSub(q),k=jpTk(q.replace(JP_P,'')).filter(x=>!JP_N.test(x)),l,r,g=0;if(!s&&!k.length)return q;if(s){l=s;var j=k.findIndex(x=>s.indexOf(x)>=0||x.indexOf(s)>=0);r=j>=0?k.slice(j+1):k;}else{l=k[0];if(jpL(k[0])&&jpL(k[1])&&(l+' '+k[1]).length<=16){l+=' '+k[1];g=1;}if(l.length<=4&&k[g+1]&&JP_C.test(k[g+1])&&(l+' '+k[g+1]).length<=16){l+=' '+k[g+1];g++;}l=l.replace(/^(.{3,12}[!！]).+$/,'$1');r=k.slice(g+1);}var c=jpCh(n||r.join(' '));if(c&&(c.length>11||c===l||l.indexOf(c)>=0||c.indexOf(l)>=0))c='';var o=l;if(t&&o.indexOf(t)<0)o+=' '+t;if(c&&(o+' '+c).length<=28)o+=' '+c;return o.length>28?o.slice(0,28):o;}
+ function jpTitle(q){return jpSim(q,'-','');}
+ function jpItem(it){var t=it.kuji_tier||'';return jpSim(it.jp_query||it.name,'',/^[A-Z]상$/.test(t)?t[0]+'賞':t==='라스트원'?'\u30e9\u30b9\u30c8\u30ef\u30f3賞':'');}
+ function jpPz(it){var w=jpCl(it.work_ja||'').replace(/^(TV)?\u30a2\u30cb\u30e1\s*/,''),c=jpCl(it.chars_ja||'').split(/[、,]/)[0].trim();if(!w)return jpTitle(it.title_ja||it.title_ko||'');return c&&c!==w&&c!==it.work_ja&&(w+' '+c).length<=28?w+' '+c:w;}
  function urlsFor(it) {
-  var q = String(it.jp_query || it.name || '').trim();
+  var q = jpItem(it) || String(it.jp_query || it.name || '').trim();
   var e = encodeURIComponent(q);
   return {
    mc: 'https://jp.mercari.com/search?keyword=' + e,
@@ -540,7 +556,7 @@
  }
 
  function marketCard(it) {
-  var u = urlsFor(it);
+  var u = urlsFor(it), jq = jpItem(it) || it.jp_query || '';
   var priceBox;
   if (it.mc_mid !== null && it.mc_mid !== undefined) {
    var alt = S.currency === 'JPY' ? fmt(it.mc_mid) + '원' : '≈¥' + fmt(it.mc_mid / rate());
@@ -565,8 +581,8 @@
      '<div class="mcard-meta">' + esc(meta) + '</div>' +
     '</div>' +
    '</div>' + priceBox +
-   '<div class="kw-line"><span class="kw-text" title="' + esc(it.jp_query) + '">🇯🇵 ' + esc(it.jp_query || '—') + '</span>' +
-    '<button type="button" class="copy-btn" data-copy="' + esc(it.jp_query || '') + '">복사</button></div>' +
+   '<div class="kw-line"><span class="kw-text" title="전체명: ' + esc(it.jp_query) + '">🇯🇵 ' + esc(jq || '—') + '</span>' +
+    '<button type="button" class="copy-btn" data-copy="' + esc(jq) + '">복사</button></div>' +
    '<div class="acts">' + platformLinks(u) + '</div>' +
   '</article>';
  }
@@ -584,7 +600,7 @@
  }
 
  function kujiCard(it) {
-  var u = urlsFor(it);
+  var u = urlsFor(it), jq = jpItem(it) || it.jp_query || '';
   var tot = it.gj_stock + it.sd_stock;
   var dparts = [];
   if (it.release_date) dparts.push('발매 ' + fmtRelease(it.release_date));
@@ -603,8 +619,8 @@
     midHtml +
     (dparts.length ? '<div class="date-line">' + esc(dparts.join(' · ')) + '</div>' : '') +
     '<div class="kacts">' + platformLinks(u) + '</div>' +
-    '<div class="kkw"><span class="kw-text" title="' + esc(it.jp_query) + '">🇯🇵 ' + esc(it.jp_query || '') + '</span>' +
-     '<button type="button" class="copy-btn" data-copy="' + esc(it.jp_query || '') + '">복사</button></div>' +
+    '<div class="kkw"><span class="kw-text" title="전체명: ' + esc(it.jp_query) + '">🇯🇵 ' + esc(jq) + '</span>' +
+     '<button type="button" class="copy-btn" data-copy="' + esc(jq) + '">복사</button></div>' +
    '</div>' +
   '</article>';
  }
@@ -705,7 +721,7 @@
   return fmt(Math.round(y * rate())) + '원 <small>¥' + fmt(y) + '</small>';
  }
  function relUrls(it) {
-  var e = encodeURIComponent(String(it.title || '').trim());
+  var e = encodeURIComponent(jpTitle(it.title) || String(it.title || '').trim());
   return {
    mc: 'https://jp.mercari.com/search?keyword=' + e,
    ya: 'https://auctions.yahoo.co.jp/search/search?p=' + e + '&ei=UTF-8',
@@ -714,8 +730,7 @@
   };
  }
  function relPrizeQuery(it, p) {
-  var q = (String(it.title || '') + ' ' + String(p.t || '')).replace(/[「」『』]/g, ' ').replace(/\s+/g, ' ').trim();
-  return 'https://jp.mercari.com/search?keyword=' + encodeURIComponent(q);
+  return 'https://jp.mercari.com/search?keyword=' + encodeURIComponent(jpSim(it.title, p.n, p.t));
  }
  function relPrizeKo(p) { return p.name_ko || p.n || ''; }
  function relTierKo(p) { return p.t_ko || p.t || '상'; }
@@ -1109,7 +1124,7 @@
    '<div class="pzbody">' +
     '<div class="pzname-ko">' + esc(relPrizeKo(p)) + '</div>' +
     '<div class="pzname-ja">' + esc(p.n || '') + '</div>' +
-    '<a class="go mc pz-go" href="' + esc(relPrizeQuery(it, p)) + '" target="_blank" rel="noopener noreferrer">메루카리 검색</a>' +
+    '<a class="go mc pz-go" href="' + esc(relPrizeQuery(it, p)) + '" title="' + esc(jpSim(it.title, p.n, p.t)) + '" target="_blank" rel="noopener noreferrer">메루카리 검색</a>' +
    '</div>' +
   '</article>';
  }
@@ -1350,7 +1365,7 @@
   return '<span class="ipmks">' + out.join('') + '</span>';
  }
  function pzUrls(it) {
-  var e = encodeURIComponent(String(it.title_ja || it.title_ko || '').trim());
+  var e = encodeURIComponent(jpPz(it) || String(it.title_ja || it.title_ko || '').trim());
   return {
    mc: 'https://jp.mercari.com/search?keyword=' + e,
    ya: 'https://auctions.yahoo.co.jp/search/search?p=' + e + '&ei=UTF-8',
@@ -1591,7 +1606,7 @@
   return null;
  }
  function prizeModalHtml(it) {
-  var u = pzUrls(it);
+  var u = pzUrls(it), jq = jpPz(it) || it.title_ja || '';
   var meta = it.meta || {};
   var size = pzSizeText(it), kind = pzKindText(it);
   var dateTxt = it.release_date ? dateWithDay(it.release_date) : (it.release_label || '미정');
@@ -1625,7 +1640,7 @@
     '</div>' +
     '<div class="rm-links"><a class="go off" href="' + esc(it.official_url) + '" target="_blank" rel="noopener noreferrer">공식 페이지 열기 ↗</a>' +
      '<div class="acts">' + platformLinks(u) + '</div></div>' +
-    '<div class="rm-body"><div class="pm-note">일본 4곳 시세 검색은 공식 일본어 원제(<b>' + esc(it.title_ja || '') + '</b>) 기준입니다.</div></div>' +
+    '<div class="rm-body"><div class="pm-note">일본 4곳 검색어: <b>' + esc(jq) + '</b>' + (it.title_ja && it.title_ja !== jq ? '<br>원제: ' + esc(it.title_ja) : '') + '</div></div>' +
    '</section>' +
   '</div>';
  }
@@ -1963,7 +1978,7 @@
   return parts.join(' · ');
  }
  function sheetHtml(it) {
-  var u = urlsFor(it);
+  var u = urlsFor(it), jq = jpItem(it) || it.jp_query || '';
   var hasMid = !(it.mc_mid === null || it.mc_mid === undefined);
   var metaBits = [];
   metaBits.push('<span class="badge" data-cat="' + esc(it.category) + '">' + esc(it.category) + '</span>');
@@ -2019,9 +2034,10 @@
     '<div class="detail-sec"><div class="detail-h"><span>메루카리 시세</span><span>' + (it.mc_date ? '확인일 ' + dotDate(it.mc_date) : '시세 없음') + '</span></div>' + market + '</div>' +
     '<div class="detail-sec"><div class="detail-h"><span>일본 4곳 검색</span><span style="font-weight:600;color:var(--F)">일본어 검색어</span></div>' +
      '<div class="jp-block">' +
-      '<div class="jp-line"><div class="jp-text">' + esc(it.jp_query || '—') + '</div>' +
-       '<button type="button" class="copy-btn" data-copy="' + esc(it.jp_query || '') + '">복사</button></div>' +
+      '<div class="jp-line"><div class="jp-text">' + esc(jq || '—') + '</div>' +
+       '<button type="button" class="copy-btn" data-copy="' + esc(jq) + '">복사</button></div>' +
       '<div class="jp-acts">' + platformLinks(u) + '</div>' +
+      (it.jp_query && it.jp_query !== jq ? '<div class="kw-line" style="margin-top:7px"><span class="kw-text">전체명: ' + esc(it.jp_query) + '</span><button type="button" class="copy-btn" data-copy="' + esc(it.jp_query) + '">복사</button></div>' : '') +
      '</div>' +
     '</div>' + kujiInfo +
    '</aside>' +
@@ -2527,6 +2543,7 @@
 
  /* 테스트/검증용 읽기 전용 상태 노출(토큰·세션은 노출하지 않음) */
  window.__anilabs = {
+  jp: { title: jpTitle, item: jpItem, sim: jpSim, pz: jpPz },
   state: function () {
    var out = {
     configured: S.configured, loggedIn: !!S.session, email: S.session ? S.session.email : '',
