@@ -51,7 +51,7 @@
   stock: { q: '', cat: '전체', store: '전체', sort: 'default' },
   market: { q: '', cat: '전체', scope: 'mc', sort: 'default' },
   kuji: { q: '', work: '전체', tier: '전체', status: '전체', sort: 'work' },
-  rel: { q: '', year: '전체', month: '전체', work: '전체', mode: 'year', calAll: false, calDay: '', pop: 0 },
+  rel: { q: '', status: '전체', sale: '전체', year: '전체', month: '전체', work: '전체', cls: '전체', mode: 'year', calAll: false, calDay: '', pop: 0 },
   calYm: todayIso().slice(0, 7),
   relNext: 0,
   relOpen: null,
@@ -838,10 +838,27 @@
   return [it.id, it.title, it.title_ko || '', it.work_ko || '', it.ip_ko || '', it.category || '', it.stores || '', it.release_label || '', relPrizeText(it)].join(' ');
  }
  function relMatch(it, q) { return matchText(relHay(it), q); }
+ var IP_CLS = ['전체', '작품·IP', '캐릭터·마스코트', '브랜드·콜라보', '오리지널·기획'];
+ var IP_CHAR = ['산리오','치이카와','스누피','디즈니','리락쿠마','포켓몬','커비','동물의 숲','미피','스밋코','쿠로미','마이멜로디','시나모롤','포차코','헬로키티','짱구','도라에몽','톰과 제리','스폰지밥','곰돌이 푸','무민','프리큐어','케로로','마리오','스플래툰','다마고치','tamagotchi','mofusand'];
+ var IP_BRAND = ['로손','세븐일레븐','세븐-일레븐','패밀리마트','맥도날드','스타벅스','콜라보','카페','그린 애플','green apple','유니클로','다이소','스니커','나이키','아디다스','편의점'];
+ var IP_ORIG = ['기획','오리지널','오리지날','미니어처','스위츠','스위트','디저트','음식','동물','고양이','강아지','토끼','판다','햄스터','잡화','문구','생활','인테리어','굿즈','일러스트','푸드','스낵','과자','마스코트'];
+ function ipClass(s) {
+  s = String(s || '').toLowerCase();
+  var L = [IP_CHAR, IP_BRAND, IP_ORIG], R = ['캐릭터·마스코트', '브랜드·콜라보', '오리지널·기획'];
+  for (var k = 0; k < 3; k++) for (var i = 0; i < L[k].length; i++) if (s.indexOf(L[k][i].toLowerCase()) >= 0) return R[k];
+  return '작품·IP';
+ }
+ function relCls(it) { return ipClass([it.work_ko, it.ip_ko, it.title_ko, it.title].join(' ')); }
+ function pzCls(it) { return ipClass([it.work_ko, it.title_ko, it.chars_ko, it.line, it.maker_ko].join(' ')); }
  function relBaseFiltered(skip) {
   var f = S.rel;
   skip = skip || '';
   return (S.releases || []).filter(function (it) {
+   if (f.status === '발매 예정' && relState(it) !== 'upcoming') return false;
+   if (f.status === '최근 발매' && relState(it) !== 'recent') return false;
+   if (f.sale === '오프라인' && !it.shop_sale) return false;
+   if (f.sale === '온라인' && !it.online_sale) return false;
+   if (f.cls !== '전체' && relCls(it) !== f.cls) return false;
    if (skip.indexOf('year') < 0 && f.year !== '전체' && relYear(it) !== f.year) return false;
    if (skip.indexOf('month') < 0 && f.month !== '전체' && relMonth(it) !== f.month) return false;
    if (skip.indexOf('work') < 0 && f.work !== '전체' && relWork(it) !== f.work) return false;
@@ -1192,8 +1209,9 @@
  }
 
  /* ------------------------------------------------------------------ prize releases (prizecal.com · 공식 메이커 상세) */
+ var PZ_MAKERS = ['전체', '반프레스토', '세가', '타이토', '후류', '기타'];
  function pzDefault() {
-  return { q: '', year: '전체', month: '전체', work: '전체', next: 0, mode: 'year', calAll: false, calDay: '', pop: 0 };
+  return { q: '', maker: '전체', cls: '전체', year: '전체', month: '전체', work: '전체', next: 0, mode: 'year', calAll: false, calDay: '', pop: 0 };
  }
  function pzMakerGroup(it) {
   var m = it.maker_ko || '';
@@ -1264,6 +1282,8 @@
   var f = S.prize;
   skip = skip || '';
   return (S.prizes || []).filter(function (it) {
+   if (skip.indexOf('maker') < 0 && f.maker !== '전체' && pzMakerGroup(it) !== f.maker) return false;
+   if (f.cls !== '전체' && pzCls(it) !== f.cls) return false;
    if (skip.indexOf('year') < 0 && f.year !== '전체' && pzYearStr(it) !== f.year) return false;
    if (skip.indexOf('month') < 0 && f.month !== '전체' && pzMonthKey(it) !== f.month) return false;
    if (skip.indexOf('work') < 0 && f.work !== '전체' && pzWorkKey(it) !== f.work) return false;
@@ -1434,8 +1454,8 @@
   if (v === 'stock') { S.stock.q = ''; S.stock.cat = '전체'; S.stock.store = '전체'; }
   else if (v === 'market') { S.market.q = ''; S.market.cat = '전체'; S.market.scope = 'mc'; }
   else if (v === 'kuji') { S.kuji.q = ''; S.kuji.work = '전체'; S.kuji.tier = '전체'; S.kuji.status = '전체'; }
-  else if (v === 'rel') { S.rel.q = ''; S.rel.year = '전체'; S.rel.month = '전체'; S.rel.work = '전체'; S.rel.calDay = ''; S.rel.calAll = false; S.rel.pop = 0; }
-  else if (v === 'prize') { S.prize.q = ''; S.prize.year = '전체'; S.prize.month = '전체'; S.prize.work = '전체'; S.prize.calDay = ''; S.prize.calAll = false; S.prize.pop = 0; }
+  else if (v === 'rel') { S.rel.q = ''; S.rel.status = '전체'; S.rel.sale = '전체'; S.rel.cls = '전체'; S.rel.year = '전체'; S.rel.month = '전체'; S.rel.work = '전체'; S.rel.calDay = ''; S.rel.calAll = false; S.rel.pop = 0; }
+  else if (v === 'prize') { S.prize.q = ''; S.prize.maker = '전체'; S.prize.cls = '전체'; S.prize.year = '전체'; S.prize.month = '전체'; S.prize.work = '전체'; S.prize.calDay = ''; S.prize.calAll = false; S.prize.pop = 0; }
   else return;
   renderView();
  }
@@ -1459,16 +1479,43 @@
   if (kind === 'market') { var b = S.market; return !!(b.q || b.cat !== '전체' || b.scope !== 'mc'); }
   if (kind === 'kuji') { var c = S.kuji; return !!(c.q || c.work !== '전체' || c.tier !== '전체' || c.status !== '전체'); }
   var f = kind === 'rel' ? S.rel : S.prize;
-  return !!f.q;
+  return !!(f.q || f.cls !== '전체' || (kind === 'rel' ? (f.status !== '전체' || f.sale !== '전체') : f.maker !== '전체'));
+ }
+ function fpRow(label, body) { return '<div class="fp-row"><span class="fp-label">' + label + '</span><div class="fp-body">' + body + '</div></div>'; }
+ function segHtml(fk, opts, cur, label) {
+  return '<div class="seg" role="group" aria-label="' + label + '">' + opts.map(function (s) {
+   return '<button type="button" class="' + (cur === s ? 'active' : '') + '" data-fkind="' + fk + '" data-fval="' + esc(s) + '">' + esc(s) + '</button>';
+  }).join('') + '</div>';
+ }
+ function clsBarHtml(kind, cur) {
+  return IP_CLS.map(function (c) { return '<button type="button" class="chip' + (cur === c ? ' active' : '') + '" data-fkind="' + kind + '-cls" data-fval="' + esc(c) + '">' + esc(c) + '</button>'; }).join('');
+ }
+ /* 상시 노출 필터 패널(접기 없음) — 발매 상태/판매/분류(제일복권) · 메이커/분류(경품) */
+ function fpanelHtml(kind) {
+  var f = kind === 'rel' ? S.rel : S.prize, h = '<div class="fpanel" id="fpanel-' + kind + '">';
+  if (kind === 'rel') {
+   h += fpRow('발매 상태', segHtml('rel-status', ['전체', '발매 예정', '최근 발매'], f.status, '발매 상태 필터'));
+   h += fpRow('판매', segHtml('rel-sale', ['전체', '오프라인', '온라인'], f.sale, '판매 구분 필터'));
+  } else {
+   var makerCnt = {}, makerAllN = 0;
+   pzItems('maker,date').forEach(function (it) { var g = pzMakerGroup(it); makerCnt[g] = (makerCnt[g] || 0) + 1; makerAllN++; });
+   h += fpRow('메이커', '<div class="chips pz-makers">' + PZ_MAKERS.map(function (m) {
+    var n = m === '전체' ? makerAllN : (makerCnt[m] || 0);
+    return '<button type="button" class="chip' + (f.maker === m ? ' active' : '') + '" data-fkind="pz-maker" data-fval="' + esc(m) + '">' + esc(m) + ' <small>' + fmt(n) + '</small></button>';
+   }).join('') + '</div>');
+  }
+  h += fpRow('분류', '<div class="chips clsbar" role="group" aria-label="상품 분류">' + clsBarHtml(kind === 'rel' ? 'rel' : 'pz', f.cls) + '</div>');
+  h += '<div class="fp-foot"><button type="button" class="reset-btn" data-act="reset-filters" data-rv="' + kind + '">✕ 필터 초기화</button></div>';
+  return h + '</div>';
  }
  function relBarHtml(kind) {
-  /* 상단 고정 1줄: 검색바 + [연도별 | 작품별] — 다른 모드로 옮겨도 위치가 1px도 흔들리지 않는다 */
+  /* 상단 고정 1줄(검색바 + 연도별|작품별) + 바로 아래 상시 노출 필터 패널 — 모든 모드에서 위치 동일 */
   var f = kind === 'rel' ? S.rel : S.prize;
   var modes = [['year', '연도별'], ['work', '작품별']];
   return '<div class="relhead"><div class="rbar">' +
    searchBox(kind, f.q, kind === 'rel' ? '작품·상품명 검색 (띄어쓰기 무시)' : '작품·캐릭터·제품명 검색 (띄어쓰기 무시)', kind === 'rel' ? '발매 라인업 검색' : '경품피규어 검색', '') +
    '<div class="seg ymodeg" role="group" aria-label="보기 전환">' + modes.map(function (m) { return '<button type="button" class="' + (f.mode === m[0] ? 'active' : '') + '" data-fkind="' + (kind === 'rel' ? 'rel' : 'pz') + '-mode" data-fval="' + m[0] + '">' + m[1] + '</button>'; }).join('') + '</div>' +
-   '</div></div>';
+   '</div>' + fpanelHtml(kind) + '</div>';
  }
  /* ---------- 큰 발매 캘린더 + 날짜별 타임라인 ---------- */
  function calMap(kind) {
@@ -1939,7 +1986,7 @@
     S.stock = { q: '', cat: '전체', store: '전체', sort: 'default' };
     S.market = { q: '', cat: '전체', scope: 'mc', sort: 'default' }; S.pg = { stock: PAGE_N, market: PAGE_N, kuji: PAGE_N, rel: PAGE_N, prize: PAGE_N }; S.pgK = {};
     S.kuji = { q: '', work: '전체', tier: '전체', status: '전체', sort: 'work' };
-    S.rel = { q: '', year: '전체', month: '전체', work: '전체', mode: 'year', calAll: false, calDay: '', pop: 0 }; S.relOpen = null; S.lb = null;
+    S.rel = { q: '', status: '전체', sale: '전체', year: '전체', month: '전체', work: '전체', cls: '전체', mode: 'year', calAll: false, calDay: '', pop: 0 }; S.relOpen = null; S.lb = null;
     S.calYm = todayIso().slice(0, 7); S.relNext = 0;
     renderShell();
     loadData();
@@ -2084,6 +2131,11 @@
   else if (kind === 'market-scope') { S.market.scope = val; }
   else if (kind === 'kuji-work') { S.kuji.work = val; }
   else if (kind === 'kuji-status') { S.kuji.status = val; }
+  else if (kind === 'rel-status') { S.rel.status = val; }
+  else if (kind === 'rel-sale') { S.rel.sale = val; }
+  else if (kind === 'rel-cls') { S.rel.cls = val; }
+  else if (kind === 'pz-maker') { S.prize.maker = val; }
+  else if (kind === 'pz-cls') { S.prize.cls = val; }
   else if (kind === 'rel-mode') { S.rel.mode = val; S.rel.work = '전체'; S.rel.year = '전체'; S.rel.month = '전체'; S.rel.calDay = ''; S.rel.calAll = false; }
   else if (kind === 'pz-mode') { S.prize.mode = val; S.prize.work = '전체'; S.prize.year = '전체'; S.prize.month = '전체'; S.prize.calDay = ''; S.prize.calAll = false; }
   else if (kind === 'rel-year') { S.rel.year = val; if (val === '전체' || (S.rel.month !== '전체' && S.rel.month.indexOf(val) !== 0)) S.rel.month = '전체'; }

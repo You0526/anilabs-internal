@@ -615,3 +615,16 @@ select option{background:#1d2421;color:#eef2f0}
 ::-webkit-scrollbar{width:10px;height:10px}
 ::-webkit-scrollbar-thumb{background:#2e3b35;border-radius:999px}
 ::-webkit-scrollbar-track{background:#141917}
+
+/* ===== 2027-01-01w 상시 노출 3줄 필터 패널(접기·상세 필터 버튼 없음) ===== */
+.fpanel{border-top:1px dashed var(--L2);padding-top:9px;display:flex;flex-direction:column;gap:8px}
+.fp-row{display:flex;align-items:flex-start;gap:8px;min-width:0}
+.fp-label{flex:none;width:56px;padding-top:8px;font-size:11px;font-weight:800;color:var(--F)}
+.fp-body{flex:1;min-width:0}
+.fp-body .seg{align-self:flex-start}
+.fp-foot{display:flex;justify-content:flex-end;border-top:1px solid var(--L);padding-top:8px}
+.clsbar{gap:4px;flex-wrap:wrap}
+.clsbar .chip{min-height:34px;padding:0 12px;border-color:transparent;background:transparent;color:var(--M);font-size:13px;font-weight:700}
+.clsbar .chip:hover{background:var(--K2);color:var(--T)}
+.clsbar .chip.active{background:var(--PK);border-color:transparent;color:var(--A2);font-weight:800}
+@media (max-width:720px){.fp-row{flex-direction:column;gap:3px}.fp-label{width:auto;padding-top:0}}
