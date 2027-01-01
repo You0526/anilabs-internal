@@ -27,8 +27,7 @@
   archive: { emoji: '🎴', title: '보유·시세 아카이브', sub: '보유 쿠지 · 시세' },
   prize: { emoji: '🏆', title: '경품피규어 발매', sub: '반프레스토 · 세가 · 타이토 · 후류' }
  };
- var LIMIT_STOCK = 60;
- var LIMIT_MARKET = 48;
+ var PAGE_N = 40;
 
  var S = {
   configured: false,
@@ -36,6 +35,8 @@
   items: [],
   meta: {},
   kujiSeries: [],
+  pg: { stock: PAGE_N, market: PAGE_N, kuji: PAGE_N, rel: PAGE_N, prize: PAGE_N },
+  pgK: {},
   releases: [],
   releasesMissing: false,
   prizes: [],
@@ -47,8 +48,8 @@
   currency: 'KRW',
   loginBusy: false,
   sheetId: null,
-  stock: { q: '', cat: '전체', store: '전체', sort: 'default', limit: LIMIT_STOCK },
-  market: { q: '', cat: '전체', scope: 'mc', sort: 'default', limit: LIMIT_MARKET },
+  stock: { q: '', cat: '전체', store: '전체', sort: 'default' },
+  market: { q: '', cat: '전체', scope: 'mc', sort: 'default' },
   kuji: { q: '', work: '전체', tier: '전체', status: '전체', sort: 'work' },
   rel: { q: '', status: '전체', sale: '전체', year: '전체', month: '전체', work: '전체', cls: '전체', date: '전체', mode: 'year', fpanel: false, calAll: false },
   calYm: todayIso().slice(0, 7),
@@ -63,6 +64,23 @@
  var toastTimer = null;
 
  /* ------------------------------------------------------------------ utils */
+ /* 전 탭 40장씩 끊어 그리기 — 필터·검색·탭·연도·월·달력이 바뀌면(pgKey 변경) 자동 40으로 리셋, 더 보기 누르면 +40 */
+ function pgKey(k) {
+  if (k === 'stock') { var a = S.stock; return [S.view, a.q, a.cat, a.store, a.sort].join('|'); }
+  if (k === 'market') { var b = S.market; return [S.view, b.q, b.cat, b.scope, b.sort].join('|'); }
+  if (k === 'kuji') { var c = S.kuji; return [S.view, c.q, c.work, c.tier, c.status, c.sort].join('|'); }
+  var f = k === 'rel' ? S.rel : S.prize;
+  return [k, f.mode, f.q, f.status || '', f.sale || '', f.maker || '', f.year, f.month, f.work, f.cls, f.date, f.calAll ? 1 : 0, S.calYm].join('|');
+ }
+ function pgLim(k) {
+  var key = pgKey(k);
+  if (S.pgK[k] !== key) { S.pgK[k] = key; S.pg[k] = PAGE_N; }
+  return S.pg[k];
+ }
+ function moreHtml(k, shown, total) {
+  if (total <= shown) return '';
+  return '<div class="more-wrap"><button type="button" class="more-btn" data-act="more" data-k="' + k + '">더 보기 (' + fmt(shown) + ' / ' + fmt(total) + ')</button></div>';
+ }
  function $(id) { return document.getElementById(id); }
  function qsa(sel) { return Array.prototype.slice.call(document.querySelectorAll(sel)); }
  function esc(v) {
@@ -600,15 +618,12 @@
   '</button>';
  }
  function stockListHtml() {
-  var list = stockList(), shown = list.slice(0, S.stock.limit);
+  var list = stockList(), shown = list.slice(0, pgLim('stock'));
   var h = '<div class="result-line"><span><b>' + fmt(list.length) + '</b>종 중 <b>' + fmt(shown.length) + '</b>종 표시</span><span>항목을 누르면 상세 · 일본 4곳 검색</span>' + resetBtn('stock') + '</div>';
   if (!list.length) {
    return h + '<div class="state-box"><b>검색 결과가 없습니다</b><span>다른 검색어나 필터를 시도해 보세요.</span></div>';
   }
-  h += '<div class="slist">' + shown.map(stockRow).join('') + '</div>';
-  if (list.length > shown.length) {
-   h += '<div class="more-wrap"><button type="button" class="more-btn" data-act="more-stock">더 보기 · ' + fmt(list.length - shown.length) + '종 남음</button></div>';
-  }
+  h += '<div class="slist">' + shown.map(stockRow).join('') + '</div>' + moreHtml('stock', shown.length, list.length);
   return h;
  }
 
@@ -644,15 +659,12 @@
   '</article>';
  }
  function marketListHtml() {
-  var list = marketList(), shown = list.slice(0, S.market.limit);
+  var list = marketList(), shown = list.slice(0, pgLim('market'));
   var h = '<div class="result-line"><span><b>' + fmt(list.length) + '</b>종 중 <b>' + fmt(shown.length) + '</b>종 표시</span><span>카드를 누르면 상세 · 4곳 링크는 바로 열림</span>' + resetBtn('market') + '</div>';
   if (!list.length) {
    return h + '<div class="state-box"><b>조건에 맞는 상품이 없습니다</b><span>검색어나 필터를 바꿔 보세요.</span></div>';
   }
-  h += '<div class="mgrid">' + shown.map(marketCard).join('') + '</div>';
-  if (list.length > shown.length) {
-   h += '<div class="more-wrap"><button type="button" class="more-btn" data-act="more-market">더 보기 · ' + fmt(list.length - shown.length) + '종 남음</button></div>';
-  }
+  h += '<div class="mgrid">' + shown.map(marketCard).join('') + '</div>' + moreHtml('market', shown.length, list.length);
   return h;
  }
 
@@ -682,7 +694,7 @@
   '</article>';
  }
  function kujiListHtml() {
-  var list = kujiFiltered(), f = S.kuji;
+  var list = kujiFiltered(), f = S.kuji, cap = pgLim('kuji');
   var total = 0;
   S.items.forEach(function (it) { if (it.category === '제일복권') total++; });
   var h = '<div class="result-line"><span><b>' + fmt(list.length) + '</b>종 표시 <span style="color:var(--F)">· 제일복권 전체 ' + fmt(total) + '종</span></span><span>' +
@@ -703,7 +715,9 @@
     var x = order[a] === undefined ? 999 : order[a], y = order[b] === undefined ? 999 : order[b];
     return x - y;
    });
+   var shownN = 0;
    keys.forEach(function (w) {
+    if (shownN >= cap) return;
     var g = groups[w];
     g.sort(function (a, b) {
      var t = tierRank(a.kuji_tier) - tierRank(b.kuji_tier);
@@ -712,14 +726,17 @@
     });
     var inS = 0, mcN = 0;
     g.forEach(function (it) { if (it.gj_stock + it.sd_stock > 0) inS++; if (it.mc_mid !== null && it.mc_mid !== undefined) mcN++; });
+    var sg = g.slice(0, cap - shownN); shownN += sg.length;
     h += '<section class="kseries"><div class="kseries-head"><h2>' + esc(w) + '</h2>' +
      '<span class="cnt"><b>' + fmt(g.length) + '</b>종</span>' +
      '<span class="cnt">재고 있음 <b>' + fmt(inS) + '</b></span>' +
      '<span class="cnt">시세 <b>' + fmt(mcN) + '</b></span></div>' +
-     '<div class="kgrid">' + g.map(kujiCard).join('') + '</div></section>';
+     '<div class="kgrid">' + sg.map(kujiCard).join('') + '</div></section>';
    });
+   h += moreHtml('kuji', shownN, list.length);
   } else {
-   h += '<div class="kgrid">' + list.map(kujiCard).join('') + '</div>';
+   var shown = list.slice(0, cap);
+   h += '<div class="kgrid">' + shown.map(kujiCard).join('') + '</div>' + moreHtml('kuji', shown.length, list.length);
   }
   return h;
  }
@@ -926,7 +943,8 @@
    searchBox(kind, f.q, '이 연도에서 작품 찾기', '연도 안 작품 검색', 'ysearch') + '</div>' +
    '<div class="ymonths" role="group" aria-label="월 선택">' + tabs + '</div>' +
    '<div class="ybody"><h3 class="ycnt">' + (f.month === '전체' ? '전체' : Number(f.month.slice(5, 7)) + '월') + ' <em>' + fmt(list.length) + '개</em></h3>';
-  h += list.length ? '<div class="ygrid">' + list.map(function (it) { return yCardHtml(kind, it); }).join('') + '</div>'
+  var cap = pgLim(kind), shown = list.slice(0, cap);
+  h += list.length ? '<div class="ygrid">' + shown.map(function (it) { return yCardHtml(kind, it); }).join('') + '</div>' + moreHtml(kind, shown.length, list.length)
    : '<div class="state-box"><b>이 조건에 맞는 발매작이 없습니다</b><span>다른 연도·월을 고르거나 검색어·상세 필터를 바꿔 보세요.</span></div>';
   return h + '</div></section>';
  }
@@ -960,12 +978,13 @@
     '<div class="iphero"><span class="iphero-cov' + (g.cover ? '' : ' imgfail') + '">' + (g.cover ? '<img class="iphero-img" src="' + esc(g.cover) + '" alt="' + esc(g.work || f.work) + '" loading="lazy" decoding="async" referrerpolicy="no-referrer">' : '') + '<span class="ipcov-ph" aria-hidden="true">' + phImgSvg() + '</span></span>' +
     '<div class="iphero-txt"><div class="iphero-name"><h2>' + esc(f.work) + '</h2></div><div class="iphero-meta"><b>' + fmt(list.length) + '종</b>' + (g.latest ? ' · 최근 ' + esc(pzMonthLabel(g.latest)) : '') + '</div></div></div></div>';
    if (!list.length) return h + '<div class="state-box"><b>조건에 맞는 발매작이 없습니다</b><span>검색어나 상세 필터를 바꿔 보세요.</span></div>';
-   return h + '<div class="ygrid">' + list.map(function (it) { return yCardHtml(kind, it); }).join('') + '</div>';
+   var cap = pgLim(kind), shown = list.slice(0, cap);
+   return h + '<div class="ygrid">' + shown.map(function (it) { return yCardHtml(kind, it); }).join('') + '</div>' + moreHtml(kind, shown.length, list.length);
   }
-  var groups = workGroups(kind, list);
+  var groups = workGroups(kind, list), cap = pgLim(kind), shown = groups.slice(0, cap);
   var rh = '<div class="result-line"><span><b>' + fmt(groups.length) + '</b>개 작품 · <b>' + fmt(list.length) + '</b>종 표시 <span style="color:var(--F)">· 작품 카드를 누르면 그 작품만 모아 봅니다</span></span>' + resetBtn(kind) + '</div>';
   if (!groups.length) return rh + '<div class="state-box"><b>조건에 맞는 작품이 없습니다</b><span>검색어나 상세 필터를 바꿔 보세요.</span></div>';
-  return rh + '<div class="ipgrid">' + groups.map(function (g) { return workCardHtml(kind, g); }).join('') + '</div>';
+  return rh + '<div class="ipgrid">' + shown.map(function (g) { return workCardHtml(kind, g); }).join('') + '</div>' + moreHtml(kind, shown.length, groups.length);
  }
  function listAreaHtml(kind) {
   var m = (kind === 'rel' ? S.rel : S.prize).mode;
@@ -1075,7 +1094,7 @@
    '<div class="lb" role="dialog" aria-modal="true" aria-label="상품 이미지 확대">' +
     '<button type="button" class="sheet-close lb-close" data-act="rel-lb-close" aria-label="닫기">✕</button>' +
     (imgs.length > 1 ? '<button type="button" class="lb-nav lb-prev" data-act="rel-lb-step" data-d="-1" aria-label="이전 사진">‹</button>' : '') +
-    '<img class="lb-img" src="' + esc(imgs[ii]) + '" alt="' + esc(relPrizeKo(p)) + '" referrerpolicy="no-referrer">' +
+    '<img class="lb-img" src="' + esc(imgs[ii]) + '" alt="' + esc(relPrizeKo(p)) + '" loading="lazy" decoding="async" referrerpolicy="no-referrer">' +
     (imgs.length > 1 ? '<button type="button" class="lb-nav lb-next" data-act="rel-lb-step" data-d="1" aria-label="다음 사진">›</button>' : '') +
     '<div class="lb-cap"><b>' + esc(cap) + '</b><span>' + esc(p.n || '') + (imgs.length > 1 ? ' · ' + (ii + 1) + ' / ' + imgs.length : '') + '</span></div>' +
    '</div>' +
@@ -1315,7 +1334,7 @@
    '<section class="rmodal pmodal" role="dialog" aria-modal="true" aria-label="' + esc((it.title_ko || it.title_ja) + ' 상세') + '">' +
     '<div class="rm-head">' +
      '<button type="button" class="rm-cover pm-cover' + (it.cover_url ? '' : ' imgfail') + '" data-act="pz-lb" aria-label="' + esc(it.title_ko || it.title_ja) + ' 이미지 크게 보기">' +
-      (it.cover_url ? '<img class="rm-cover-img" src="' + esc(it.cover_url) + '" alt="' + esc(it.title_ko || it.title_ja) + '" referrerpolicy="no-referrer">' : '') +
+      (it.cover_url ? '<img class="rm-cover-img" src="' + esc(it.cover_url) + '" alt="' + esc(it.title_ko || it.title_ja) + '" loading="lazy" decoding="async" referrerpolicy="no-referrer">' : '') +
       '<span class="pcov-ph" aria-hidden="true">' + phImgSvg() + '<em>공식 이미지 준비 중</em></span>' +
       (it.cover_url ? '<span class="pz-zoom">⤢ 크게 보기</span>' : '') +
      '</button>' +
@@ -1343,7 +1362,7 @@
   return '<div class="lb-backdrop" data-act="pz-lb-close-bg">' +
    '<div class="lb" role="dialog" aria-modal="true" aria-label="공식 이미지 확대">' +
     '<button type="button" class="sheet-close lb-close" data-act="pz-lb-close" aria-label="닫기">✕</button>' +
-    '<img class="lb-img" src="' + esc(it.cover_url) + '" alt="' + esc(it.title_ko || it.title_ja) + '" referrerpolicy="no-referrer">' +
+    '<img class="lb-img" src="' + esc(it.cover_url) + '" alt="' + esc(it.title_ko || it.title_ja) + '" loading="lazy" decoding="async" referrerpolicy="no-referrer">' +
     '<div class="lb-cap"><b>' + esc(it.title_ko || it.title_ja) + '</b><span>' + esc(it.title_ja || '') + '</span></div>' +
    '</div>' +
   '</div>';
@@ -1394,8 +1413,8 @@
  function resetBtn(kind) { return fDirty(kind) ? '<button type="button" class="reset-btn" data-act="reset-filters" data-rv="' + kind + '">✕ 필터 초기화</button>' : ''; }
  function resetFilters(v) {
   if (!v) return;
-  if (v === 'stock') { S.stock.q = ''; S.stock.cat = '전체'; S.stock.store = '전체'; S.stock.limit = LIMIT_STOCK; }
-  else if (v === 'market') { S.market.q = ''; S.market.cat = '전체'; S.market.scope = 'mc'; S.market.limit = LIMIT_MARKET; }
+  if (v === 'stock') { S.stock.q = ''; S.stock.cat = '전체'; S.stock.store = '전체'; }
+  else if (v === 'market') { S.market.q = ''; S.market.cat = '전체'; S.market.scope = 'mc'; }
   else if (v === 'kuji') { S.kuji.q = ''; S.kuji.work = '전체'; S.kuji.tier = '전체'; S.kuji.status = '전체'; }
   else if (v === 'rel') { S.rel.q = ''; S.rel.status = '전체'; S.rel.sale = '전체'; S.rel.year = '전체'; S.rel.month = '전체'; S.rel.work = '전체'; S.rel.date = '전체'; S.rel.cls = '전체'; S.rel.calAll = false; }
   else if (v === 'prize') { S.prize.q = ''; S.prize.maker = '전체'; S.prize.year = '전체'; S.prize.month = '전체'; S.prize.work = '전체'; S.prize.date = '전체'; S.prize.cls = '전체'; S.prize.calAll = false; }
@@ -1543,10 +1562,13 @@
      ? '<span>결과가 있는 달로 바로 이동하세요.</span><div class="chips tl-jump">' + ms.slice(0, 8).map(function (m) { return '<button type="button" class="chip" data-act="cal-go" data-k="' + kind + '" data-m="' + m + '">' + Number(m.slice(0, 4)) + '년 ' + Number(m.slice(5, 7)) + '월 <small>' + fmt(mm[m]) + '종</small></button>'; }).join('') + '</div>'
      : '<span>다른 달로 이동하거나 검색어·상세 필터를 바꿔 보세요.</span>') + '</div></section>';
   }
+  var cap = pgLim(kind), shownN = 0;
   vis.forEach(function (d) {
-   h += '<div class="tl-day"><div class="tl-date"><b>' + dateKo(d, true) + '</b></div><div class="tl-rows">' + days[d].map(function (it) { return tlRowHtml(kind, it); }).join('') + '</div></div>';
+   if (shownN >= cap) return;
+   var rows = days[d].slice(0, cap - shownN); shownN += rows.length;
+   h += '<div class="tl-day"><div class="tl-date"><b>' + dateKo(d, true) + '</b></div><div class="tl-rows">' + rows.map(function (it) { return tlRowHtml(kind, it); }).join('') + '</div></div>';
   });
-  return h + '</section>';
+  return h + moreHtml(kind, shownN, visN) + '</section>';
  }
  function calAreaHtml(kind) { return bigCalHtml(kind) + timelineHtml(kind); }
  function stepCal(d, kind) {
@@ -1932,8 +1954,8 @@
     S.releases = []; S.releasesMissing = false;
     S.prizes = []; S.prizesMissing = false; S.prizeOpen = null; S.pzLb = false;
     S.prize = pzDefault();
-    S.stock = { q: '', cat: '전체', store: '전체', sort: 'default', limit: LIMIT_STOCK };
-    S.market = { q: '', cat: '전체', scope: 'mc', sort: 'default', limit: LIMIT_MARKET };
+    S.stock = { q: '', cat: '전체', store: '전체', sort: 'default' };
+    S.market = { q: '', cat: '전체', scope: 'mc', sort: 'default' }; S.pg = { stock: PAGE_N, market: PAGE_N, kuji: PAGE_N, rel: PAGE_N, prize: PAGE_N }; S.pgK = {};
     S.kuji = { q: '', work: '전체', tier: '전체', status: '전체', sort: 'work' };
     S.rel = { q: '', status: '전체', sale: '전체', year: '전체', month: '전체', work: '전체', cls: '전체', date: '전체', mode: 'year', fpanel: false, calAll: false }; S.relOpen = null; S.lb = null;
     S.calYm = todayIso().slice(0, 7); S.relNext = 0;
@@ -2073,10 +2095,10 @@
   if (S.session && S.loaded) renderView();
  }
  function setFilter(kind, val) {
-  if (kind === 'stock-cat') { S.stock.cat = val; S.stock.limit = LIMIT_STOCK; }
-  else if (kind === 'stock-store') { S.stock.store = val; S.stock.limit = LIMIT_STOCK; }
-  else if (kind === 'market-cat') { S.market.cat = val; S.market.limit = LIMIT_MARKET; }
-  else if (kind === 'market-scope') { S.market.scope = val; S.market.limit = LIMIT_MARKET; }
+  if (kind === 'stock-cat') { S.stock.cat = val; }
+  else if (kind === 'stock-store') { S.stock.store = val; }
+  else if (kind === 'market-cat') { S.market.cat = val; }
+  else if (kind === 'market-scope') { S.market.scope = val; }
   else if (kind === 'kuji-work') { S.kuji.work = val; }
   else if (kind === 'kuji-status') { S.kuji.status = val; }
   else if (kind === 'rel-mode') { S.rel.mode = val; S.rel.work = '전체'; }
@@ -2106,8 +2128,6 @@
    var sk = el.getAttribute('data-sk');
    if (S[sk]) {
     S[sk].q = '';
-    if (sk === 'stock') S.stock.limit = LIMIT_STOCK;
-    if (sk === 'market') S.market.limit = LIMIT_MARKET;
     var sbx = el.closest ? el.closest('.search-box') : null;
     if (sbx) { sbx.classList.remove('has-q'); var sin = sbx.querySelector('input'); if (sin) { sin.value = ''; } }
     renderList();
@@ -2134,8 +2154,7 @@
    return;
   }
   if (act === 'retry-load') { loadData(); return; }
-  if (act === 'more-stock') { S.stock.limit += LIMIT_STOCK; renderList(); return; }
-  if (act === 'more-market') { S.market.limit += LIMIT_MARKET; renderList(); return; }
+  if (act === 'more') { var mk = el.getAttribute('data-k'); S.pg[mk] = (S.pg[mk] || PAGE_N) + PAGE_N; renderList(); return; }
   if (act === 'close-sheet') { closeSheet(); return; }
   if (act === 'sheet-bg') { if (e.target === el) closeSheet(); return; }
   if (act === 'rel-open') { var rid = el.getAttribute('data-relid'); if (!rid && el.closest) { var rc = el.closest('[data-relid]'); rid = rc ? rc.getAttribute('data-relid') : ''; } if (rid) openRelModal(rid); return; }
@@ -2181,8 +2200,6 @@
   var k = t.dataset.search;
   if (!S[k]) return;
   S[k].q = t.value;
-  if (k === 'stock') S.stock.limit = LIMIT_STOCK;
-  if (k === 'market') S.market.limit = LIMIT_MARKET;
   var ins = qsa('[data-search="' + k + '"]');
   ins.forEach(function (x) { if (x !== t) x.value = t.value; var b = x.closest ? x.closest('.search-box') : null; if (b) b.classList.toggle('has-q', !!x.value); });
   renderList();
@@ -2195,8 +2212,8 @@
   var t = e.target;
   if (!t || !t.dataset || !t.dataset.select) return;
   var key = t.dataset.select, v = t.value;
-  if (key === 'stock-sort') { S.stock.sort = v; S.stock.limit = LIMIT_STOCK; }
-  else if (key === 'market-sort') { S.market.sort = v; S.market.limit = LIMIT_MARKET; }
+  if (key === 'stock-sort') S.stock.sort = v;
+  else if (key === 'market-sort') S.market.sort = v;
   else if (key === 'kuji-tier') { S.kuji.tier = v; }
   else if (key === 'kuji-sort') { S.kuji.sort = v; }
   else if (key === 'rel-year') { setFilter('rel-year', v); return; }
@@ -2296,7 +2313,7 @@
     kujiTab: S.view === 'archive' ? 'archive' : 'releases', releases: (S.releases || []).length, releasesMissing: !!S.releasesMissing,
     prizes: (S.prizes || []).length, prizesMissing: !!S.prizesMissing, prizeOpen: S.prizeOpen || null, pzLb: !!S.pzLb,
     releasesCount: null, prizeCount: null, relOpen: S.relOpen || null,
-    relMode: S.rel.mode, pzMode: S.prize.mode, calYm: S.calYm, relFpanel: !!S.rel.fpanel, pzFpanel: !!S.prize.fpanel,
+    relMode: S.rel.mode, pzMode: S.prize.mode, calYm: S.calYm, relFpanel: !!S.rel.fpanel, pzFpanel: !!S.prize.fpanel, pg: { stock: S.pg.stock, market: S.pg.market, kuji: S.pg.kuji, rel: S.pg.rel, prize: S.pg.prize },
     lb: S.lb ? { relId: S.lb.relId, pi: S.lb.pi, ii: S.lb.ii } : null,
     filters: { stock: S.stock, market: S.market, kuji: S.kuji, rel: S.rel, prize: S.prize }
    };
