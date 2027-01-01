@@ -289,7 +289,7 @@
   }
   /* 1kuji.com 발매·예정 라인업 — kuji_releases.sql 실행 전(404 등)이어도 조용히 대체 */
   function fetchKujiReleases() {
-    return fetchAllRows('/rest/v1/kuji_releases?select=' + encodeURIComponent(REL_COLS) + '&order=release_date.asc.nullslast,id.asc', PAGE);
+    return fetchAllRows('/rest/v1/kuji_releases?select=' + encodeURIComponent(REL_COLS) + '&order=release_date.desc.nullslast,id.asc', PAGE);
   }
   /* 메이커 공식 상세 기반 경품피규어 발매·예정 라인업 — prize_releases.sql 실행 전이어도 조용히 대체 */
   function fetchPrizeReleases() {
@@ -810,6 +810,22 @@
       return relMatch(it, ts);
     });
   }
+  /* 최신 발매일순 정렬 키 — relMonth 와 같은 기준(release_date > online_date > release_month).
+     날짜 없이 월만 있는 항목은 'YYYY-MM-00'(같은 달의 날짜 있는 항목 뒤), 날짜 자체가 없으면 ''(맨 뒤). */
+  function relDateKey(it) {
+    if (it.release_date) return String(it.release_date);
+    if (it.online_date) return String(it.online_date);
+    var m = String(it.release_month || '');
+    return /^\d{4}-\d{2}$/.test(m) ? m + '-00' : '';
+  }
+  /* 내림차순(최신 먼저) · 날짜 없는 항목은 항상 뒤 */
+  function relDateDesc(a, b) {
+    var x = relDateKey(a), y = relDateKey(b);
+    if (x === y) return 0;
+    if (!x) return 1;
+    if (!y) return -1;
+    return x < y ? 1 : -1;
+  }
   function releasesFiltered() {
     var f = S.rel;
     var out = relBaseFiltered(false);
@@ -819,16 +835,19 @@
         if (ia !== ib) return ia - ib;
         var c = relWork(a).localeCompare(relWork(b), 'ko');
         if (c !== 0) return c;
+        /* 같은 작품 안의 시리즈도 최신 발매일이 먼저 */
+        var d = relDateDesc(a, b);
+        if (d !== 0) return d;
         var c2 = String(a.title_ko || a.title).localeCompare(String(b.title_ko || b.title), 'ko');
         if (c2 !== 0) return c2;
-        return String(a.id) < String(b.id) ? -1 : 1;
+        return String(a.id) < String(b.id) ? -1 : (String(a.id) > String(b.id) ? 1 : 0);
       });
     } else {
+      /* 발매일순 — 최신 발매일(2027/2026)이 위, 2009년이 아래 */
       out.sort(function (a, b) {
-        var x = a.release_date || (String(a.release_month || '') + '-99');
-        var y = b.release_date || (String(b.release_month || '') + '-99');
-        if (x !== y) return x < y ? -1 : 1;
-        return String(a.id) < String(b.id) ? -1 : 1;
+        var d = relDateDesc(a, b);
+        if (d !== 0) return d;
+        return String(a.id) < String(b.id) ? -1 : (String(a.id) > String(b.id) ? 1 : 0);
       });
     }
     return out;
@@ -936,7 +955,7 @@
       mmap[m].items.push(it);
     });
     h += months.map(function (g) {
-      var ok = /^\d{4}-\d{2}$/.test(g.key);
+      var ok = /^\d{4}-\d{2}$/.test(g.key) && g.key !== '0000-00';
       var y = g.key.slice(0, 4), mo = g.key.slice(5, 7);
       var lbl = ok ? (y + '년 ' + Number(mo) + '월') : '발매월 미정';
       var upcoming = g.items.every(function (x) { return relState(x) === 'upcoming'; });
