@@ -51,7 +51,7 @@
   stock: { q: '', cat: '전체', store: '전체', sort: 'default' },
   market: { q: '', cat: '전체', scope: 'mc', sort: 'default' },
   kuji: { q: '', work: '전체', tier: '전체', status: '전체', sort: 'work' },
-  rel: { q: '', status: '전체', sale: '전체', year: '전체', month: '전체', work: '전체', cls: '전체', date: '전체', mode: 'year', fpanel: false, calAll: false },
+  rel: { q: '', year: '전체', month: '전체', work: '전체', mode: 'year', calAll: false, calDay: '', pop: 0 },
   calYm: todayIso().slice(0, 7),
   relNext: 0,
   relOpen: null,
@@ -70,7 +70,7 @@
   if (k === 'market') { var b = S.market; return [S.view, b.q, b.cat, b.scope, b.sort].join('|'); }
   if (k === 'kuji') { var c = S.kuji; return [S.view, c.q, c.work, c.tier, c.status, c.sort].join('|'); }
   var f = k === 'rel' ? S.rel : S.prize;
-  return [k, f.mode, f.q, f.status || '', f.sale || '', f.maker || '', f.year, f.month, f.work, f.cls, f.date, f.calAll ? 1 : 0, S.calYm].join('|');
+  return [k, f.mode, f.q, f.year, f.month, f.work, f.calDay || '', f.calAll ? 1 : 0, S.calYm].join('|');
  }
  function pgLim(k) {
   var key = pgKey(k);
@@ -789,10 +789,18 @@
   if (it.is_resale) h += '<span class="dbadge resale">재판매</span>';
   return h;
  }
- function yenPrice(y) {
+ /* 제일복권·경품 발매 정가 — 환율로 곱한 가짜 원화 금지.
+   price_krw/meta.kr_price 가 있으면 최우선, 없으면 반다이남코코리아 국내 정가표(wakuwaku.app/kr × 1kuji.com 교차 검증)로 환산하고 ¥1,000 초과 특수 고가판은 엔화만 */
+ function relKrw(it) {
+  var m = it.meta || {}, k = Number(it.price_krw || m.kr_price || m.price_krw);
+  if (k > 0) return k;
+  var y = Number(it.price_yen || 0);
+  if (!(y > 0) || y > 1000) return 0;
+  return y <= 680 ? 11000 : y <= 750 ? 12000 : y <= 800 ? 13000 : y <= 850 ? 14000 : y <= 900 ? 15000 : 16000;
+ }
+ function yenPrice(y, krw) {
   if (!y) return '—';
-  if (S.currency === 'JPY') return '¥' + fmt(y);
-  return fmt(Math.round(y * rate())) + '원 <small>¥' + fmt(y) + '</small>';
+  return (krw > 0 ? fmt(krw) + '원 · ' : '') + '¥' + fmt(y);
  }
  function relUrls(it) {
   var e = encodeURIComponent(jpTitle(it.title) || String(it.title || '').trim());
@@ -834,15 +842,9 @@
   var f = S.rel;
   skip = skip || '';
   return (S.releases || []).filter(function (it) {
-   if (f.status === '발매 예정' && relState(it) !== 'upcoming') return false;
-   if (f.status === '최근 발매' && relState(it) !== 'recent') return false;
-   if (f.sale === '오프라인' && !it.shop_sale) return false;
-   if (f.sale === '온라인' && !it.online_sale) return false;
    if (skip.indexOf('year') < 0 && f.year !== '전체' && relYear(it) !== f.year) return false;
    if (skip.indexOf('month') < 0 && f.month !== '전체' && relMonth(it) !== f.month) return false;
    if (skip.indexOf('work') < 0 && f.work !== '전체' && relWork(it) !== f.work) return false;
-   if (f.cls !== '전체' && relCls(it) !== f.cls) return false;
-   if (skip.indexOf('date') < 0 && f.date !== '전체' && relDateKey(it) !== f.date) return false;
    return relMatch(it, f.q);
   });
  }
@@ -880,8 +882,9 @@
  function relDateRows(it) {
   var dateRow = '';
   if (it.release_date) dateRow += '<span class="rd"><small>점포 발매</small><b>' + dateWithDay(it.release_date) + '</b></span>';
+  else if (it.release_label && it.release_month && /^\d{4}-\d{2}/.test(String(it.release_month))) dateRow += '<span class="rd"><small>점포 발매</small><b>' + esc(pzMonthLabel(String(it.release_month).slice(0, 7)) + (/[上中下]旬/.test(it.release_label) ? ' ' + (it.release_label.indexOf('上旬') >= 0 ? '상순' : it.release_label.indexOf('中旬') >= 0 ? '중순' : '하순') : '') + ' 발매') + '</b></span>';
   else if (it.release_label) dateRow += '<span class="rd"><small>점포 발매</small><b>' + esc(it.release_label) + '</b></span>';
-  else if (it.shop_sale) dateRow += '<span class="rd"><small>점포 발매</small><b>' + esc(String(it.release_month || '').replace('-', '.')) + ' 예정</b></span>';
+  else if (it.shop_sale) dateRow += '<span class="rd"><small>점포 발매</small><b>' + esc(pzMonthLabel(String(it.release_month || '').slice(0, 7))) + ' 발매</b></span>';
   else dateRow += '<span class="rd"><small>점포 판매</small><b>온라인 판매 전용</b></span>';
   if (it.online_sale) {
    if (it.online_date) dateRow += '<span class="rd"><small>온라인 판매</small><b>' + dateWithDay(it.online_date) + '</b></span>';
@@ -889,16 +892,15 @@
   }
   return dateRow;
  }
- function monthDay(d) { return Number(d.slice(5, 7)) + '월 ' + Number(d.slice(8, 10)) + '일'; }
  /* 연도별·작품별 공용 컴팩트 카드 (썸네일 + 날짜/D-N + 제목 + 한 줄 정보) */
  function yCardHtml(kind, it) {
   var isRel = kind === 'rel', pz = isRel ? (it.prizes || []).length : 0;
   var title = isRel ? (it.title_ko || it.title) : (it.title_ko || it.title_ja);
   var meta = isRel
-   ? ((pz ? '경품 ' + fmt(pz) + '종' : '라인업 미공개') + (it.price_yen ? ' · 1회 ' + yenPrice(it.price_yen) : ''))
+   ? ((pz ? '경품 ' + fmt(pz) + '종' : '라인업 미공개') + (it.price_yen ? ' · 1회 ' + yenPrice(it.price_yen, relKrw(it)) : ''))
    : esc([it.maker_ko || it.maker || '', pzSizeText(it), pzKindText(it)].filter(Boolean).join(' · '));
   var d = dateOf(kind, it);
-  var lbl = d ? monthDay(d) : (isRel ? (relMonth(it) !== '0000-00' ? pzMonthLabel(relMonth(it)) : '일정 미정') : (pzMonthStr(it) ? pzMonthLabel(pzMonthStr(it)) : '일정 미정'));
+  var lbl = d ? dotDate(d) : (isRel ? (relMonth(it) !== '0000-00' ? pzMonthLabel(relMonth(it)) : '일정 미정') : (pzMonthStr(it) ? pzMonthLabel(pzMonthStr(it)) : '일정 미정'));
   return '<button type="button" class="ycard"' + (isRel ? ' data-act="rel-open" data-relid="' + esc(it.id) + '"' : ' data-act="pz-open" data-pzid="' + esc(it.id) + '"') + '>' +
    '<span class="ycov">' + (it.cover_url ? '<img src="' + esc(it.cover_url) + '" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer">' : '<span class="ycov-ph" aria-hidden="true">' + phImgSvg() + '</span>') + '</span>' +
    '<span class="ymeta"><span class="ydate">' + esc(lbl) + '</span>' + (isRel ? relBadges(it) : pzBadge(it)) + '</span>' +
@@ -919,7 +921,7 @@
  function yearItemYear(kind, it) { return kind === 'rel' ? relYear(it) : pzYearStr(it); }
  function yearItemMonth(kind, it) { return kind === 'rel' ? relMonth(it) : pzMonthKey(it); }
  function yearBase(kind, skip) { return kind === 'rel' ? relBaseFiltered(skip) : pzItems(skip); }
- /* ---------- 연도별 뷰: < 2027년 ▾ > + 이 연도에서 작품 찾기 + 월 탭 + 카드 ---------- */
+ /* ---------- 연도별 뷰: < 2027년 ▾ > + 월 탭 + 카드 (검색은 상단 고정 검색바 하나) ---------- */
  function yearViewHtml(kind) {
   var f = kind === 'rel' ? S.rel : S.prize, ys = yearListOf(kind), vy = curYear(kind);
   var yl = yearBase(kind, 'year,month').filter(function (it) { return yearItemYear(kind, it) === vy; });
@@ -940,12 +942,12 @@
    '<div class="ynav"><button type="button" data-act="year-step" data-k="' + kind + '" data-d="-1" aria-label="이전 연도">‹</button>' +
     '<select class="ysel" data-select="' + k2 + '-year" aria-label="연도 선택">' + ys.map(function (y) { return '<option value="' + y + '"' + (y === vy ? ' selected' : '') + '>' + y + '년</option>'; }).join('') + '</select>' +
     '<button type="button" data-act="year-step" data-k="' + kind + '" data-d="1" aria-label="다음 연도">›</button></div>' +
-   searchBox(kind, f.q, '이 연도에서 작품 찾기', '연도 안 작품 검색', 'ysearch') + '</div>' +
+   '</div>' +
    '<div class="ymonths" role="group" aria-label="월 선택">' + tabs + '</div>' +
    '<div class="ybody"><h3 class="ycnt">' + (f.month === '전체' ? '전체' : Number(f.month.slice(5, 7)) + '월') + ' <em>' + fmt(list.length) + '개</em></h3>';
   var cap = pgLim(kind), shown = list.slice(0, cap);
   h += list.length ? '<div class="ygrid">' + shown.map(function (it) { return yCardHtml(kind, it); }).join('') + '</div>' + moreHtml(kind, shown.length, list.length)
-   : '<div class="state-box"><b>이 조건에 맞는 발매작이 없습니다</b><span>다른 연도·월을 고르거나 검색어·상세 필터를 바꿔 보세요.</span></div>';
+   : '<div class="state-box"><b>이 조건에 맞는 발매작이 없습니다</b><span>다른 연도·월을 고르거나 검색어를 바꿔 보세요.</span></div>';
   return h + '</div></section>';
  }
  /* ---------- 작품별 뷰: 작품 카드 그리드 → 클릭 시 그 작품의 모든 발매작 ---------- */
@@ -970,6 +972,41 @@
    '<span class="ipbody"><span class="ipname">' + esc(g.work) + '</span>' +
     '<span class="ipmeta">' + (g.latest ? '최근 ' + esc(pzMonthLabel(g.latest)) : '발매월 미정') + '</span>' + (kind === 'prize' ? pzMkDistHtml(g, 2) : '') + '</span></button>';
  }
+ var POP_ORDER = ['원피스', '드래곤볼', '나루토', '귀멸의 칼날', '주술회전', '나의 히어로 아카데미아', '에반게리온', '포켓몬', '하이큐!!', 'Re:제로', 'SPY×FAMILY', '홀로라이브', '죠죠의 기묘한 모험', '체인소 맨', '장송의 프리렌', '진격의 거인', '명탐정 코난', '헌터×헌터', '기동전사 건담', '마법소녀 마도카☆마기카', '우마무스메 프리티 더비', '러브라이브', '아이돌마스터', '짱구는 못말려', '세일러문', '디즈니'];
+ var POP_N = 16, POP_PAGE = 8;
+ /* 주요 작품 — 인기 작품 우선순위(실제 데이터에 있는 작품만) + 나머지는 종수 많은 작품으로 채움 */
+ function popWorks(kind, groups) {
+  var used = {}, out = [], i, k;
+  for (i = 0; i < POP_ORDER.length && out.length < POP_N; i++) {
+   var kw = POP_ORDER[i].toLowerCase(), pick = null;
+   for (k = 0; k < groups.length; k++) {
+    var w = groups[k].work, wl = w.toLowerCase();
+    if (used[w]) continue;
+    if (wl === kw) { pick = groups[k]; break; }
+    if (!pick && wl.indexOf(kw) >= 0) pick = groups[k];
+   }
+   if (pick) { used[pick.work] = 1; out.push(pick); }
+  }
+  for (k = 0; k < groups.length && out.length < POP_N; k++) if (!used[groups[k].work]) { used[groups[k].work] = 1; out.push(groups[k]); }
+  return out;
+ }
+ function popCardHtml(kind, g) {
+  return '<button type="button" class="popcard" data-fkind="' + (kind === 'rel' ? 'rel' : 'pz') + '-work" data-fval="' + esc(g.work) + '" aria-label="' + esc(g.work) + ' ' + fmt(g.items.length) + '종 모아 보기">' +
+   '<span class="popcov' + (g.cover ? '' : ' imgfail') + '">' + (g.cover ? '<img class="popcov-img" src="' + esc(g.cover) + '" alt="' + esc(g.work) + '" loading="lazy" decoding="async" referrerpolicy="no-referrer">' : '') +
+    '<span class="popcov-ph" aria-hidden="true">' + phImgSvg() + '</span><span class="popcnt">' + fmt(g.items.length) + '종</span></span>' +
+   '<b class="popname">' + esc(g.work) + '</b>' +
+   '<span class="popmeta"><b>' + fmt(g.items.length) + '종</b>' + (g.latest ? ' · 최근 ' + esc(pzMonthLabel(g.latest)) : '') + '</span></button>';
+ }
+ function popSectionHtml(kind, groups) {
+  var pops = popWorks(kind, groups);
+  if (!pops.length) return '';
+  var kk = kind === 'rel' ? 'rel' : 'prize', f = kind === 'rel' ? S.rel : S.prize;
+  var pages = Math.max(1, Math.ceil(pops.length / POP_PAGE)), p = Math.min(Math.max(0, f.pop || 0), pages - 1);
+  var shown = pops.slice(p * POP_PAGE, p * POP_PAGE + POP_PAGE);
+  return '<section class="pops" aria-label="주요 작품"><div class="pops-h"><h2>⭐ 주요 작품</h2><span class="pops-sub">인기 작품을 큰 카드로 먼저 만나 보세요 · 카드를 누르면 그 작품만 모아 봅니다</span>' +
+   (pages > 1 ? '<div class="popnav"><button type="button" data-act="pop-go" data-k="' + kk + '" data-d="-1" aria-label="이전 주요 작품"' + (p <= 0 ? ' disabled' : '') + '>‹</button><b>' + (p + 1) + ' / ' + pages + '</b><button type="button" data-act="pop-go" data-k="' + kk + '" data-d="1" aria-label="다음 주요 작품"' + (p >= pages - 1 ? ' disabled' : '') + '>›</button></div>' : '') +
+   '</div><div class="popgrid">' + shown.map(function (g) { return popCardHtml(kind, g); }).join('') + '</div></section>';
+ }
  function workViewHtml(kind) {
   var f = kind === 'rel' ? S.rel : S.prize, list = kind === 'rel' ? releasesFiltered() : prizesFiltered();
   if (f.work !== '전체') {
@@ -977,14 +1014,14 @@
    var h = '<div class="iphead"><button type="button" class="ipback" data-fkind="' + (kind === 'rel' ? 'rel' : 'pz') + '-work" data-fval="전체">← 전체 작품 보기</button>' +
     '<div class="iphero"><span class="iphero-cov' + (g.cover ? '' : ' imgfail') + '">' + (g.cover ? '<img class="iphero-img" src="' + esc(g.cover) + '" alt="' + esc(g.work || f.work) + '" loading="lazy" decoding="async" referrerpolicy="no-referrer">' : '') + '<span class="ipcov-ph" aria-hidden="true">' + phImgSvg() + '</span></span>' +
     '<div class="iphero-txt"><div class="iphero-name"><h2>' + esc(f.work) + '</h2></div><div class="iphero-meta"><b>' + fmt(list.length) + '종</b>' + (g.latest ? ' · 최근 ' + esc(pzMonthLabel(g.latest)) : '') + '</div></div></div></div>';
-   if (!list.length) return h + '<div class="state-box"><b>조건에 맞는 발매작이 없습니다</b><span>검색어나 상세 필터를 바꿔 보세요.</span></div>';
+   if (!list.length) return h + '<div class="state-box"><b>조건에 맞는 발매작이 없습니다</b><span>검색어를 바꿔 보세요.</span></div>';
    var cap = pgLim(kind), shown = list.slice(0, cap);
    return h + '<div class="ygrid">' + shown.map(function (it) { return yCardHtml(kind, it); }).join('') + '</div>' + moreHtml(kind, shown.length, list.length);
   }
   var groups = workGroups(kind, list), cap = pgLim(kind), shown = groups.slice(0, cap);
   var rh = '<div class="result-line"><span><b>' + fmt(groups.length) + '</b>개 작품 · <b>' + fmt(list.length) + '</b>종 표시 <span style="color:var(--F)">· 작품 카드를 누르면 그 작품만 모아 봅니다</span></span>' + resetBtn(kind) + '</div>';
-  if (!groups.length) return rh + '<div class="state-box"><b>조건에 맞는 작품이 없습니다</b><span>검색어나 상세 필터를 바꿔 보세요.</span></div>';
-  return rh + '<div class="ipgrid">' + shown.map(function (g) { return workCardHtml(kind, g); }).join('') + '</div>' + moreHtml(kind, shown.length, groups.length);
+  if (!groups.length) return rh + '<div class="state-box"><b>조건에 맞는 작품이 없습니다</b><span>검색어나 다른 보기를 바꿔 보세요.</span></div>';
+  return popSectionHtml(kind, groups) + rh + '<div class="ipgrid">' + shown.map(function (g) { return workCardHtml(kind, g); }).join('') + '</div>' + moreHtml(kind, shown.length, groups.length);
  }
  function listAreaHtml(kind) {
   var m = (kind === 'rel' ? S.rel : S.prize).mode;
@@ -1001,7 +1038,7 @@
    if (it.prizes && it.prizes.length) { pzN++; pzTotal += it.prizes.length; }
   });
   var main = '<div class="vhead"><div><h1>🎟️ 제일복권 발매·예정 라인업</h1>' +
-   '<div class="vhead-sub">일본 공식 1kuji.com의 최근 발매·발매 예정 라인업을 연도별·작품별·캘린더 보기로 정리해 봅니다.</div>' +
+   '<div class="vhead-sub">일본 공식 1kuji.com의 최근 발매·발매 예정 라인업을 연도별·작품별로 정리해 봅니다. 오른쪽 달력에서 날짜를 누르면 그날의 큰 캘린더가 열립니다.</div>' +
    '<div class="meta-line">공식 1kuji.com 발매 메타데이터 ' + fmt(all.length) + '종' + (fetched ? ' · 수집 ' + esc(dotDate(fetched)) : '') + ' · 환율 1¥ = ' + rate() + '원</div></div></div>';
   main += '<div class="stat-row">' +
    stat('라인업 전체', fmt(all.length) + '종', 'orange') +
@@ -1066,7 +1103,7 @@
       '<div class="rbadges">' + relBadges(it) + '<span class="rip">' + esc(it.ip_ko || it.category || '') + '</span></div>' +
       '<h2 class="rm-title">' + esc(it.title_ko || it.title) + '</h2>' +
       '<div class="rm-title-ja">' + esc(it.title) + '</div>' +
-      '<div class="rm-meta"><span class="rm-price">1회 정가 <b>' + yenPrice(it.price_yen) + '</b></span>' +
+      '<div class="rm-meta"><span class="rm-price">1회 정가 <b>' + yenPrice(it.price_yen, relKrw(it)) + '</b></span>' +
        '<span>상 구성 <b>' + (pz.length ? fmt(pz.length) + '종' : '미공개') + '</b></span>' +
        (it.double_chance ? '<em class="rm-dc">더블찬스</em>' : '') + '</div>' +
       '<div class="rdates">' + relDateRows(it) + '</div>' +
@@ -1155,9 +1192,8 @@
  }
 
  /* ------------------------------------------------------------------ prize releases (prizecal.com · 공식 메이커 상세) */
- var PZ_MAKERS = ['전체', '반프레스토', '세가', '타이토', '후류', '기타'];
  function pzDefault() {
-  return { q: '', maker: '전체', year: '전체', month: '전체', work: '전체', cls: '전체', date: '전체', next: 0, mode: 'year', fpanel: false, calAll: false };
+  return { q: '', year: '전체', month: '전체', work: '전체', next: 0, mode: 'year', calAll: false, calDay: '', pop: 0 };
  }
  function pzMakerGroup(it) {
   var m = it.maker_ko || '';
@@ -1223,16 +1259,13 @@
    it.maker_ko, it.maker, it.release_label, it.release_month, meta.line_ja || '', meta.size || ''].join(' ');
  }
  function pzMatch(it, q) { return matchText(pzHay(it), q); }
- /* 현재 필터(검색·메이커·연도·월·작품·날짜)에서 skip 에 적은 축만 빼고 거른다 */
+ /* 검색·연도·월·작품 중 skip 에 적은 축만 빼고 거른다 */
  function pzItems(skip) {
   var f = S.prize;
   skip = skip || '';
   return (S.prizes || []).filter(function (it) {
-   if (skip.indexOf('maker') < 0 && f.maker !== '전체' && pzMakerGroup(it) !== f.maker) return false;
    if (skip.indexOf('year') < 0 && f.year !== '전체' && pzYearStr(it) !== f.year) return false;
    if (skip.indexOf('month') < 0 && f.month !== '전체' && pzMonthKey(it) !== f.month) return false;
-   if (f.cls && f.cls !== '전체' && pzCls(it) !== f.cls) return false;
-   if (skip.indexOf('date') < 0 && f.date && f.date !== '전체' && String(it.release_date || '') !== f.date) return false;
    if (skip.indexOf('work') < 0 && f.work !== '전체' && pzWorkKey(it) !== f.work) return false;
    return pzMatch(it, f.q);
   });
@@ -1292,7 +1325,7 @@
   });
   var mkeys = Object.keys(monthAll).sort();
   var main = '<div class="vhead"><div><h1>🏆 경품피규어 발매·예정 라인업</h1>' +
-   '<div class="vhead-sub">프라이즈(경품) 피규어 신작을 메이커 공식 상세 페이지 기준으로 모아 연도별·작품별·캘린더 보기로 정리해 봅니다.</div>' +
+   '<div class="vhead-sub">프라이즈(경품) 피규어 신작을 메이커 공식 상세 페이지 기준으로 모아 연도별·작품별로 정리해 봅니다. 오른쪽 달력에서 날짜를 누르면 그날의 큰 캘린더가 열립니다.</div>' +
    '<div class="meta-line">공식 메이커 상세 기반 ' + fmt(all.length) + '종 · ' + fmt(Object.keys(workSeen).length) + '개 IP' + (fetched ? ' · 수집 ' + esc(dotDate(fetched)) : '') +
     (mkeys.length ? ' · 발매월 ' + esc(mkeys[0] + ' ~ ' + mkeys[mkeys.length - 1]) : '') + '</div></div></div>';
   main += '<div class="stat-row">' +
@@ -1392,21 +1425,6 @@
  }
 
  /* 분류 · 주요 작품 타일 · 발매 캘린더 · 다음 발매 */
- var IP_CLS = ['전체', '작품·IP', '캐릭터·마스코트', '브랜드·콜라보', '오리지널·기획'];
- var IP_CHAR = ['산리오', '치이카와', '스누피', '디즈니', '리락쿠마', '포켓몬', '커비', '동물의 숲', '미피', '스밋코', '쿠로미', '마이멜로디', '시나모롤', '포차코', '헬로키티', '짱구', '도라에몽', '톰과 제리', '스폰지밥', '곰돌이 푸', '무민', '프리큐어', '케로로', '마리오', '스플래툰', '다마고치', 'tamagotchi', 'mofusand'];
- var IP_BRAND = ['로손', '세븐일레븐', '세븐-일레븐', '패밀리마트', '맥도날드', '스타벅스', '콜라보', '카페', '그린 애플', 'green apple', '유니클로', '다이소', '스니커', '나이키', '아디다스', '편의점'];
- var IP_ORIG = ['기획', '오리지널', '오리지날', '미니어처', '스위츠', '스위트', '디저트', '음식', '동물', '고양이', '강아지', '토끼', '판다', '햄스터', '잡화', '문구', '생활', '인테리어', '굿즈', '일러스트', '푸드', '스낵', '과자', '마스코트'];
- function ipClass(s) {
-  s = String(s || '').toLowerCase();
-  var L = [IP_CHAR, IP_BRAND, IP_ORIG], R = ['캐릭터·마스코트', '브랜드·콜라보', '오리지널·기획'];
-  for (var k = 0; k < 3; k++) for (var i = 0; i < L[k].length; i++) if (s.indexOf(L[k][i].toLowerCase()) >= 0) return R[k];
-  return '작품·IP';
- }
- function relCls(it) { return ipClass([it.work_ko, it.ip_ko, it.title_ko, it.title].join(' ')); }
- function pzCls(it) { return ipClass([it.work_ko, it.title_ko, it.chars_ko, it.line, it.maker_ko].join(' ')); }
- function clsBarHtml(kind, cur) {
-  return IP_CLS.map(function (c) { return '<button type="button" class="chip' + (cur === c ? ' active' : '') + '" data-fkind="' + kind + '-cls" data-fval="' + esc(c) + '">' + esc(c) + '</button>'; }).join('');
- }
  function searchBox(kind, q, ph, label, cls) {
   return '<div class="search-box' + (cls ? ' ' + cls : '') + (q ? ' has-q' : '') + '">' + searchSvg() + '<input type="search" data-search="' + kind + '" value="' + esc(q) + '" placeholder="' + esc(ph) + '" autocomplete="off" aria-label="' + esc(label) + '"><button type="button" class="search-clear" data-act="clear-search" data-sk="' + kind + '" aria-label="검색어 지우기">✕</button></div>';
  }
@@ -1416,8 +1434,8 @@
   if (v === 'stock') { S.stock.q = ''; S.stock.cat = '전체'; S.stock.store = '전체'; }
   else if (v === 'market') { S.market.q = ''; S.market.cat = '전체'; S.market.scope = 'mc'; }
   else if (v === 'kuji') { S.kuji.q = ''; S.kuji.work = '전체'; S.kuji.tier = '전체'; S.kuji.status = '전체'; }
-  else if (v === 'rel') { S.rel.q = ''; S.rel.status = '전체'; S.rel.sale = '전체'; S.rel.year = '전체'; S.rel.month = '전체'; S.rel.work = '전체'; S.rel.date = '전체'; S.rel.cls = '전체'; S.rel.calAll = false; }
-  else if (v === 'prize') { S.prize.q = ''; S.prize.maker = '전체'; S.prize.year = '전체'; S.prize.month = '전체'; S.prize.work = '전체'; S.prize.date = '전체'; S.prize.cls = '전체'; S.prize.calAll = false; }
+  else if (v === 'rel') { S.rel.q = ''; S.rel.year = '전체'; S.rel.month = '전체'; S.rel.work = '전체'; S.rel.calDay = ''; S.rel.calAll = false; S.rel.pop = 0; }
+  else if (v === 'prize') { S.prize.q = ''; S.prize.year = '전체'; S.prize.month = '전체'; S.prize.work = '전체'; S.prize.calDay = ''; S.prize.calAll = false; S.prize.pop = 0; }
   else return;
   renderView();
  }
@@ -1433,72 +1451,24 @@
  function dateKo(iso, wd) {
   var p = String(iso).split('-');
   if (p.length !== 3) return String(iso);
-  return Number(p[1]) + '월 ' + Number(p[2]) + '일' + (wd ? ' ' + ['일', '월', '화', '수', '목', '금', '토'][new Date(Number(p[0]), Number(p[1]) - 1, Number(p[2])).getDay()] + '요일' : '');
+  return p[0] + '년 ' + Number(p[1]) + '월 ' + Number(p[2]) + '일' + (wd ? ' (' + ['일', '월', '화', '수', '목', '금', '토'][new Date(Number(p[0]), Number(p[1]) - 1, Number(p[2])).getDay()] + ')' : '');
  }
- /* ---------- 상단 검색 바 + 상세 필터(접이식) ---------- */
- function fCount(kind) {
-  var f = kind === 'rel' ? S.rel : S.prize, n = 0;
-  var ks = kind === 'rel' ? ['status', 'sale', 'year', 'month', 'cls', 'work'] : ['maker', 'year', 'month', 'cls', 'work'];
-  for (var i = 0; i < ks.length; i++) {
-   var k = ks[i], v = f[k];
-   if (!v || v === '전체') continue;
-   if (k === 'year' && f.month !== '전체') continue;
-   n++;
-  }
-  return n;
- }
+ /* ---------- 상단 고정 검색 바(검색 + 연도별 | 작품별) ---------- */
  function fDirty(kind) {
   if (kind === 'stock') { var a = S.stock; return !!(a.q || a.cat !== '전체' || a.store !== '전체'); }
   if (kind === 'market') { var b = S.market; return !!(b.q || b.cat !== '전체' || b.scope !== 'mc'); }
   if (kind === 'kuji') { var c = S.kuji; return !!(c.q || c.work !== '전체' || c.tier !== '전체' || c.status !== '전체'); }
   var f = kind === 'rel' ? S.rel : S.prize;
-  return !!(f.q || fCount(kind) || f.date !== '전체');
- }
- function fchipsHtml(kind) {
-  var f = kind === 'rel' ? S.rel : S.prize, k2 = kind === 'rel' ? 'rel' : 'pz', out = [];
-  function add(fk, val, label) { if (val && val !== '전체') out.push('<button type="button" class="sumchip" data-fkind="' + fk + '" data-fval="전체">' + esc(label) + ' <i>✕</i></button>'); }
-  if (kind === 'rel') {
-   add('rel-status', f.status, f.status); add('rel-sale', f.sale, f.sale); add('rel-year', f.year, f.year + '년');
-  } else {
-   add('pz-maker', f.maker, f.maker); add('pz-year', f.year, f.year + '년');
-  }
-  add(k2 + '-month', f.month, f.month === '전체' ? '' : pzMonthLabel(f.month));
-  add(k2 + '-cls', f.cls, f.cls); add(k2 + '-work', f.work, '작품 ' + f.work);
-  if (!out.length) return '';
-  out.push('<button type="button" class="sumclear" data-act="reset-filters" data-rv="' + kind + '">전체 초기화</button>');
-  return '<div class="fchips">' + out.join('') + '</div>';
- }
- function fpRow(label, body) { return '<div class="fp-row"><span class="fp-label">' + label + '</span><div class="fp-body">' + body + '</div></div>'; }
- function segHtml(fk, opts, cur, label) {
-  return '<div class="seg" role="group" aria-label="' + label + '">' + opts.map(function (s) {
-   return '<button type="button" class="' + (cur === s ? 'active' : '') + '" data-fkind="' + fk + '" data-fval="' + esc(s) + '">' + esc(s) + '</button>';
-  }).join('') + '</div>';
- }
- function fpanelHtml(kind) {
-  var f = kind === 'rel' ? S.rel : S.prize, h = '<div class="fpanel" id="fpanel-' + kind + '">';
-  if (kind === 'rel') {
-   h += fpRow('발매 상태', segHtml('rel-status', ['전체', '발매 예정', '최근 발매'], f.status, '발매 상태 필터'));
-   h += fpRow('판매', segHtml('rel-sale', ['전체', '오프라인', '온라인'], f.sale, '판매 구분 필터'));
-  } else {
-   var makerCnt = {}, makerAllN = 0;
-   pzItems('maker,date').forEach(function (it) { var g = pzMakerGroup(it); makerCnt[g] = (makerCnt[g] || 0) + 1; makerAllN++; });
-   h += fpRow('메이커', '<div class="chips pz-makers">' + PZ_MAKERS.map(function (m) {
-    var n = m === '전체' ? makerAllN : (makerCnt[m] || 0);
-    return '<button type="button" class="chip' + (f.maker === m ? ' active' : '') + '" data-fkind="pz-maker" data-fval="' + esc(m) + '">' + esc(m) + ' <small>' + fmt(n) + '</small></button>';
-   }).join('') + '</div>');
-  }
-  h += fpRow('분류', '<div class="chips clsbar" role="group" aria-label="상품 분류">' + clsBarHtml(kind === 'rel' ? 'rel' : 'pz', f.cls) + '</div>');
-  h += '<div class="fp-foot"><button type="button" class="reset-btn" data-act="reset-filters" data-rv="' + kind + '">✕ 필터 초기화</button><button type="button" class="reset-btn" data-act="fpanel" data-k="' + kind + '">접기 ▲</button></div>';
-  return h + '</div>';
+  return !!f.q;
  }
  function relBarHtml(kind) {
-  var f = kind === 'rel' ? S.rel : S.prize, n = fCount(kind);
-  var modes = [['year', '연도별'], ['work', '작품별'], ['cal', '📅 캘린더']];
-  return '<div class="relhead' + (f.mode === 'year' ? ' ymode' : '') + '"><div class="rbar">' +
-   searchBox(kind, f.q, kind === 'rel' ? '작품 · 상품명 검색 (띄어쓰기 무시)' : '작품 · 캐릭터 · 제품명 검색 (띄어쓰기 무시)', kind === 'rel' ? '발매 라인업 검색' : '경품피규어 검색', '') +
+  /* 상단 고정 1줄: 검색바 + [연도별 | 작품별] — 다른 모드로 옮겨도 위치가 1px도 흔들리지 않는다 */
+  var f = kind === 'rel' ? S.rel : S.prize;
+  var modes = [['year', '연도별'], ['work', '작품별']];
+  return '<div class="relhead"><div class="rbar">' +
+   searchBox(kind, f.q, kind === 'rel' ? '작품·상품명 검색 (띄어쓰기 무시)' : '작품·캐릭터·제품명 검색 (띄어쓰기 무시)', kind === 'rel' ? '발매 라인업 검색' : '경품피규어 검색', '') +
    '<div class="seg ymodeg" role="group" aria-label="보기 전환">' + modes.map(function (m) { return '<button type="button" class="' + (f.mode === m[0] ? 'active' : '') + '" data-fkind="' + (kind === 'rel' ? 'rel' : 'pz') + '-mode" data-fval="' + m[0] + '">' + m[1] + '</button>'; }).join('') + '</div>' +
-   '<button type="button" class="rbbtn fbtn' + (f.fpanel || n ? ' on' : '') + '" data-act="fpanel" data-k="' + kind + '" aria-expanded="' + !!f.fpanel + '">⚙️ 상세 필터' + (n ? ' <i class="fbadge">' + n + '</i>' : '') + (f.fpanel ? ' ▲' : ' ▾') + '</button>' +
-   '</div>' + fchipsHtml(kind) + (f.fpanel ? fpanelHtml(kind) : '') + '</div>';
+   '</div></div>';
  }
  /* ---------- 큰 발매 캘린더 + 날짜별 타임라인 ---------- */
  function calMap(kind) {
@@ -1508,7 +1478,7 @@
  }
  function bigCalHtml(kind) {
   var ym = S.calYm, y = Number(ym.slice(0, 4)), mo = Number(ym.slice(5, 7)), f = kind === 'rel' ? S.rel : S.prize;
-  var map = calMap(kind), today = todayIso(), sel = f.date !== '전체' ? f.date : '';
+  var map = calMap(kind), today = todayIso(), sel = f.calDay || '';
   var first = new Date(y, mo - 1, 1).getDay(), dim = new Date(y, mo, 0).getDate(), mCnt = 0, cells = '', i;
   Object.keys(map).forEach(function (d) { if (d.slice(0, 7) === ym) mCnt += map[d].length; });
   for (i = 0; i < first; i++) cells += '<span class="bcal-d mut"></span>';
@@ -1531,20 +1501,21 @@
   var isRel = kind === 'rel', pz = isRel ? (it.prizes || []).length : 0;
   var title = isRel ? (it.title_ko || it.title) : (it.title_ko || it.title_ja);
   var meta = isRel
-   ? ((pz ? '경품 ' + fmt(pz) + '종' : '') + (pz && it.price_yen ? ' · ' : '') + (it.price_yen ? '1회 ' + yenPrice(it.price_yen) : ''))
+   ? ((pz ? '경품 ' + fmt(pz) + '종' : '') + (pz && it.price_yen ? ' · ' : '') + (it.price_yen ? '1회 ' + yenPrice(it.price_yen, relKrw(it)) : ''))
    : esc([it.maker_ko || it.maker || '', pzSizeText(it), pzKindText(it)].filter(Boolean).join(' · '));
   return '<button type="button" class="tlrow"' + (isRel ? ' data-act="rel-open" data-relid="' + esc(it.id) + '"' : ' data-act="pz-open" data-pzid="' + esc(it.id) + '"') + '>' +
    '<span class="tl-thumb">' + (it.cover_url ? '<img src="' + esc(it.cover_url) + '" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer">' : '') + '</span>' +
    '<span class="tl-txt"><span class="tl-badges">' + (isRel ? relBadges(it) : pzBadge(it)) + '</span><b class="tl-title">' + esc(title) + '</b><span class="tl-meta">' + meta + '</span></span></button>';
  }
  function timelineHtml(kind) {
-  var f = kind === 'rel' ? S.rel : S.prize, ym = S.calYm, today = todayIso(), curM = ym === today.slice(0, 7), sel = f.date !== '전체' ? f.date : '';
+  var f = kind === 'rel' ? S.rel : S.prize, ym = S.calYm, today = todayIso(), curM = ym === today.slice(0, 7), sel = f.calDay || '';
   var list = kind === 'rel' ? releasesFiltered() : prizesFiltered();
   var days = {}, monthTotal = 0;
   (kind === 'rel' ? relBaseFiltered('date') : pzItems('date')).forEach(function (it) { var d = dateOf(kind, it); if (d && d.slice(0, 7) === ym) monthTotal++; });
   list.forEach(function (it) {
    var d = dateOf(kind, it);
    if (!d || d.slice(0, 7) !== ym) return;
+   if (sel && d !== sel) return;
    if (!sel && curM && !f.calAll && d < today) return;
    (days[d] = days[d] || []).push(it);
   });
@@ -1560,7 +1531,7 @@
    return h + '<div class="state-box tl-empty"><b>' + (ms.length ? '이 달에는 일정이 없고, 다른 달에 결과가 있습니다' : '조건에 맞는 발매 일정이 없습니다') + '</b>' +
     (ms.length
      ? '<span>결과가 있는 달로 바로 이동하세요.</span><div class="chips tl-jump">' + ms.slice(0, 8).map(function (m) { return '<button type="button" class="chip" data-act="cal-go" data-k="' + kind + '" data-m="' + m + '">' + Number(m.slice(0, 4)) + '년 ' + Number(m.slice(5, 7)) + '월 <small>' + fmt(mm[m]) + '종</small></button>'; }).join('') + '</div>'
-     : '<span>다른 달로 이동하거나 검색어·상세 필터를 바꿔 보세요.</span>') + '</div></section>';
+     : '<span>다른 달로 이동하거나 검색어를 바꿔 보세요.</span>') + '</div></section>';
   }
   var cap = pgLim(kind), shownN = 0;
   vis.forEach(function (d) {
@@ -1570,7 +1541,11 @@
   });
   return h + moreHtml(kind, shownN, visN) + '</section>';
  }
- function calAreaHtml(kind) { return bigCalHtml(kind) + timelineHtml(kind); }
+ function calAreaHtml(kind) {
+  var ym = S.calYm || todayIso().slice(0, 7);
+  return '<div class="calbar"><button type="button" class="ipback" data-act="cal-back" data-k="' + kind + '">← 연도별로 돌아가기</button>' +
+   '<span class="calbar-t">📅 발매 캘린더</span><span class="calbar-d">' + esc(ym.slice(0, 4)) + '년 ' + Number(ym.slice(5, 7)) + '월</span></div>' + bigCalHtml(kind) + timelineHtml(kind);
+ }
  function stepCal(d, kind) {
   var ym = S.calYm || todayIso().slice(0, 7), y = Number(ym.slice(0, 4)), m = Number(ym.slice(5, 7)) + d;
   if (m < 1) { m = 12; y -= 1; } else if (m > 12) { m = 1; y += 1; }
@@ -1580,27 +1555,34 @@
   var sd = $('side-' + kind);
   if (sd && (kind === 'rel' || kind === 'prize')) sd.outerHTML = sideHtml(kind); else renderView();
  }
- function setCalDay(kind, d) {
+ function setCalDay(kind, d, side) {
+  /* 달력 날짜 클릭은 필터가 아니다 — calDay(보기 상태)만 바꾸고 필터·요약 칩·배지는 건드리지 않는다 */
   if (kind !== 'rel' && kind !== 'prize') return;
   var f = kind === 'rel' ? S.rel : S.prize;
-  f.date = (!d || f.date === d) ? '전체' : d;
+  if (side) {
+   f.mode = 'cal'; f.calDay = d || ''; f.calAll = false; f.work = '전체';
+   renderView();
+   try { var el = document.querySelector('.bcal-d.sel'); if (el && el.scrollIntoView) el.scrollIntoView({ block: 'center' }); } catch (e) {}
+   return;
+  }
+  f.calDay = (!d || f.calDay === d) ? '' : d;
   renderView();
  }
  function calSideHtml(kind) {
   var ym = S.calYm || todayIso().slice(0, 7), y = Number(ym.slice(0, 4)), mo = Number(ym.slice(5, 7));
-  var dmap = dateMapOf(kind), today = todayIso(), sel = kind === 'rel' ? S.rel.date : S.prize.date;
+  var dmap = dateMapOf(kind), today = todayIso(), sel = (kind === 'rel' ? S.rel : S.prize).calDay || '';
   var first = new Date(y, mo - 1, 1).getDay(), dim = new Date(y, mo, 0).getDate(), monthCnt = 0, cells = '', i;
   Object.keys(dmap).forEach(function (d) { if (d.slice(0, 7) === ym) monthCnt += dmap[d]; });
   for (i = 0; i < first; i++) cells += '<span class="cal-d mut"></span>';
   for (i = 1; i <= dim; i++) {
    var d = ym + '-' + pad2(i), has = !!dmap[d], isT = d === today, isS = sel === d;
    cells += (has || isT || isS)
-    ? '<button type="button" class="cal-d' + (has ? ' has' : '') + (isT ? ' today' : '') + (isS ? ' sel' : '') + '" data-act="cal-day" data-k="' + kind + '" data-d="' + d + '" aria-label="' + d + (has ? ' 발매 ' + dmap[d] + '건' : '') + '"><span class="cal-n">' + i + '</span></button>'
+    ? '<button type="button" class="cal-d' + (has ? ' has' : '') + (isT ? ' today' : '') + (isS ? ' sel' : '') + '" data-act="cal-day" data-side="1" data-k="' + kind + '" data-d="' + d + '" aria-label="' + d + (has ? ' 발매 ' + dmap[d] + '건' : '') + '"><span class="cal-n">' + i + '</span></button>'
     : '<span class="cal-d mut"><span class="cal-n">' + i + '</span></span>';
   }
   var isCal = (kind === 'rel' ? S.rel : S.prize).mode === 'cal';
   return '<section class="side-card" aria-label="발매 캘린더"><div class="side-h"><b>발매 캘린더</b><div class="cal-nav"><button type="button" data-act="cal-step" data-k="' + kind + '" data-d="-1" aria-label="이전 달">‹</button><span>' + y + '년 ' + mo + '월</span><button type="button" data-act="cal-step" data-k="' + kind + '" data-d="1" aria-label="다음 달">›</button></div></div>' +
-   '<div class="cal-banner">🔔 이번 달 발매 <b>' + fmt(monthCnt) + '건</b>' + (sel !== '전체' ? '<button type="button" class="cal-clear" data-act="cal-day" data-k="' + kind + '" data-d="' + esc(sel) + '">날짜 해제 ✕</button>' : '') + '</div>' +
+   '<div class="cal-banner">🔔 이번 달 발매 <b>' + fmt(monthCnt) + '건</b>' + (sel ? '<button type="button" class="cal-clear" data-act="cal-clear" data-k="' + kind + '">날짜 해제 ✕</button>' : '') + '</div>' +
    '<div class="cal-grid"><span class="cal-w sun">일</span><span class="cal-w">월</span><span class="cal-w">화</span><span class="cal-w">수</span><span class="cal-w">목</span><span class="cal-w">금</span><span class="cal-w sat">토</span>' + cells + '</div>' +
    '<div class="cal-legend"><span><i></i>발매일</span>' + (isCal ? '<span>날짜를 누르면 그날 타임라인</span>' : '<button type="button" class="cal-more" data-fkind="' + (kind === 'rel' ? 'rel' : 'pz') + '-mode" data-fval="cal">자세히 →</button>') + '</div></section>';
  }
@@ -1957,7 +1939,7 @@
     S.stock = { q: '', cat: '전체', store: '전체', sort: 'default' };
     S.market = { q: '', cat: '전체', scope: 'mc', sort: 'default' }; S.pg = { stock: PAGE_N, market: PAGE_N, kuji: PAGE_N, rel: PAGE_N, prize: PAGE_N }; S.pgK = {};
     S.kuji = { q: '', work: '전체', tier: '전체', status: '전체', sort: 'work' };
-    S.rel = { q: '', status: '전체', sale: '전체', year: '전체', month: '전체', work: '전체', cls: '전체', date: '전체', mode: 'year', fpanel: false, calAll: false }; S.relOpen = null; S.lb = null;
+    S.rel = { q: '', year: '전체', month: '전체', work: '전체', mode: 'year', calAll: false, calDay: '', pop: 0 }; S.relOpen = null; S.lb = null;
     S.calYm = todayIso().slice(0, 7); S.relNext = 0;
     renderShell();
     loadData();
@@ -2095,28 +2077,24 @@
   if (S.session && S.loaded) renderView();
  }
  function setFilter(kind, val) {
+  /* 클릭만으로 몰래 필터가 걸리지 않는다 — 여기서는 연도·월·작품·보기 전환만 다룬다 */
   if (kind === 'stock-cat') { S.stock.cat = val; }
   else if (kind === 'stock-store') { S.stock.store = val; }
   else if (kind === 'market-cat') { S.market.cat = val; }
   else if (kind === 'market-scope') { S.market.scope = val; }
   else if (kind === 'kuji-work') { S.kuji.work = val; }
   else if (kind === 'kuji-status') { S.kuji.status = val; }
-  else if (kind === 'rel-mode') { S.rel.mode = val; S.rel.work = '전체'; }
-  else if (kind === 'pz-mode') { S.prize.mode = val; S.prize.work = '전체'; }
-  else if (kind === 'rel-status') { S.rel.status = val; }
-  else if (kind === 'rel-sale') { S.rel.sale = val; }
-  else if (kind === 'rel-cls') { S.rel.cls = val; }
-  else if (kind === 'pz-cls') { S.prize.cls = val; }
+  else if (kind === 'rel-mode') { S.rel.mode = val; S.rel.work = '전체'; S.rel.year = '전체'; S.rel.month = '전체'; S.rel.calDay = ''; S.rel.calAll = false; }
+  else if (kind === 'pz-mode') { S.prize.mode = val; S.prize.work = '전체'; S.prize.year = '전체'; S.prize.month = '전체'; S.prize.calDay = ''; S.prize.calAll = false; }
   else if (kind === 'rel-year') { S.rel.year = val; if (val === '전체' || (S.rel.month !== '전체' && S.rel.month.indexOf(val) !== 0)) S.rel.month = '전체'; }
   else if (kind === 'rel-month') { S.rel.month = val; if (val !== '전체') S.rel.year = val.slice(0, 4); }
   else if (kind === 'rel-work') { S.rel.work = val; }
-  else if (kind === 'pz-maker') { S.prize.maker = val; }
   else if (kind === 'pz-year') { S.prize.year = val; if (val === '전체' || (S.prize.month !== '전체' && S.prize.month.indexOf(val) !== 0)) S.prize.month = '전체'; }
   else if (kind === 'pz-month') { S.prize.month = val; if (val !== '전체') S.prize.year = val.slice(0, 4); }
   else if (kind === 'pz-work') { S.prize.work = val; }
   else return;
-  if (kind.indexOf('rel-') === 0 && kind !== 'rel-mode') S.rel.date = '전체';
-  if (kind.indexOf('pz-') === 0 && kind !== 'pz-mode') S.prize.date = '전체';
+  if (kind.indexOf('rel-') === 0) { S.rel.calDay = ''; S.rel.calAll = false; S.rel.pop = 0; }
+  if (kind.indexOf('pz-') === 0) { S.prize.calDay = ''; S.prize.calAll = false; S.prize.pop = 0; }
   renderView();
  }
  function handleAct(el, e) {
@@ -2127,7 +2105,7 @@
   if (act === 'clear-search') {
    var sk = el.getAttribute('data-sk');
    if (S[sk]) {
-    S[sk].q = '';
+    S[sk].q = ''; if (S[sk].pop !== undefined) S[sk].pop = 0;
     var sbx = el.closest ? el.closest('.search-box') : null;
     if (sbx) { sbx.classList.remove('has-q'); var sin = sbx.querySelector('input'); if (sin) { sin.value = ''; } }
     renderList();
@@ -2135,17 +2113,19 @@
    return;
   }
   if (act === 'cal-step') { stepCal(Number(el.getAttribute('data-d')) || 0, el.getAttribute('data-k')); return; }
-  if (act === 'cal-day') { setCalDay(el.getAttribute('data-k'), el.getAttribute('data-d') || ''); return; }
-  if (act === 'fpanel') { var fk = el.getAttribute('data-k'), ff = fk === 'rel' ? S.rel : S.prize; ff.fpanel = !ff.fpanel; renderView(); return; }
+  if (act === 'cal-day') { setCalDay(el.getAttribute('data-k'), el.getAttribute('data-d') || '', el.getAttribute('data-side') === '1'); return; }
+  if (act === 'cal-clear') { var ck0 = el.getAttribute('data-k'); if (ck0 === 'rel' || ck0 === 'prize') { (ck0 === 'rel' ? S.rel : S.prize).calDay = ''; renderView(); } return; }
+  if (act === 'cal-back') { var bk = el.getAttribute('data-k'); if (bk === 'rel' || bk === 'prize') { var bf = bk === 'rel' ? S.rel : S.prize; bf.mode = 'year'; bf.calDay = ''; bf.calAll = false; bf.year = '전체'; bf.month = '전체'; bf.work = '전체'; renderView(); } return; }
+  if (act === 'pop-go') { var pk = el.getAttribute('data-k'), pf = pk === 'rel' ? S.rel : S.prize; pf.pop = Math.max(0, (pf.pop || 0) + (Number(el.getAttribute('data-d')) || 0)); renderList(); return; }
   if (act === 'year-step') {
    var yk = el.getAttribute('data-k'), yf = yk === 'rel' ? S.rel : S.prize, ys = yearListOf(yk), cy = curYear(yk);
    var ny = ys[Math.max(0, Math.min(ys.length - 1, ys.indexOf(cy) + (Number(el.getAttribute('data-d')) || 1)))];
    if (ny && ny !== cy) { yf.year = ny; if (yf.month !== '전체' && yf.month.indexOf(ny) !== 0) yf.month = '전체'; renderView(); }
    return;
   }
-  if (act === 'cal-today') { var tk = el.getAttribute('data-k'), tf = tk === 'rel' ? S.rel : S.prize; S.calYm = todayIso().slice(0, 7); tf.date = '전체'; tf.calAll = false; renderView(); return; }
-  if (act === 'cal-all') { var ak = el.getAttribute('data-k'), af = ak === 'rel' ? S.rel : S.prize; af.date = '전체'; af.calAll = true; renderView(); return; }
-  if (act === 'cal-go') { var gk = el.getAttribute('data-k'), gf = gk === 'rel' ? S.rel : S.prize; S.calYm = el.getAttribute('data-m'); gf.date = '전체'; gf.calAll = false; renderView(); return; }
+  if (act === 'cal-today') { var tk = el.getAttribute('data-k'), tf = tk === 'rel' ? S.rel : S.prize; S.calYm = todayIso().slice(0, 7); tf.calDay = ''; tf.calAll = false; renderView(); return; }
+  if (act === 'cal-all') { var ak = el.getAttribute('data-k'), af = ak === 'rel' ? S.rel : S.prize; af.calDay = ''; af.calAll = true; renderView(); return; }
+  if (act === 'cal-go') { var gk = el.getAttribute('data-k'), gf = gk === 'rel' ? S.rel : S.prize; S.calYm = el.getAttribute('data-m'); gf.calDay = ''; gf.calAll = false; renderView(); return; }
   if (act === 'next-go') {
    var nk = el.getAttribute('data-k'), ni = Number(el.getAttribute('data-i')) || 0;
    if (nk === 'rel') S.relNext = ni; else S.prize.next = ni;
@@ -2199,7 +2179,7 @@
   if (!t || !t.dataset || !t.dataset.search) return;
   var k = t.dataset.search;
   if (!S[k]) return;
-  S[k].q = t.value;
+  S[k].q = t.value; if (S[k].pop !== undefined) S[k].pop = 0;
   var ins = qsa('[data-search="' + k + '"]');
   ins.forEach(function (x) { if (x !== t) x.value = t.value; var b = x.closest ? x.closest('.search-box') : null; if (b) b.classList.toggle('has-q', !!x.value); });
   renderList();
@@ -2313,7 +2293,7 @@
     kujiTab: S.view === 'archive' ? 'archive' : 'releases', releases: (S.releases || []).length, releasesMissing: !!S.releasesMissing,
     prizes: (S.prizes || []).length, prizesMissing: !!S.prizesMissing, prizeOpen: S.prizeOpen || null, pzLb: !!S.pzLb,
     releasesCount: null, prizeCount: null, relOpen: S.relOpen || null,
-    relMode: S.rel.mode, pzMode: S.prize.mode, calYm: S.calYm, relFpanel: !!S.rel.fpanel, pzFpanel: !!S.prize.fpanel, pg: { stock: S.pg.stock, market: S.pg.market, kuji: S.pg.kuji, rel: S.pg.rel, prize: S.pg.prize },
+    relMode: S.rel.mode, pzMode: S.prize.mode, calYm: S.calYm, relCalDay: S.rel.calDay || '', pzCalDay: S.prize.calDay || '', pg: { stock: S.pg.stock, market: S.pg.market, kuji: S.pg.kuji, rel: S.pg.rel, prize: S.pg.prize },
     lb: S.lb ? { relId: S.lb.relId, pi: S.lb.pi, ii: S.lb.ii } : null,
     filters: { stock: S.stock, market: S.market, kuji: S.kuji, rel: S.rel, prize: S.prize }
    };
